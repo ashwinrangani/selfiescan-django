@@ -1,0 +1,9 @@
+{% extends "admin/change_list.html" %}
+
+{% block object-tools %}
+    <ul class="object-tools">
+        <li>
+            <a href="{% url 'admin:auth_user_send_bulk_email' %}" class="addlink">Send email to users</a>
+        </li>
+    </ul>
+{% endblock %}

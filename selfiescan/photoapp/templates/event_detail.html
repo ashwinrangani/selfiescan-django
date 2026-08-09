@@ -267,12 +267,36 @@
       </div>
 
     </div>
-    <div>
-      <!-- Branding Settings -->
-      <a href="{% url 'event_branding' event.event_id %}" class="btn btn-primary w-full" target="_blank">
-        Manage Branding
-      </a>
+   <div class="card bg-base-100 border border-base-300 shadow-sm">
+  <div class="card-body p-6">
+    <div class="flex items-center gap-2 mb-1">
+      <span class="icon-[tabler--trademark] size-5 text-primary"></span>
+      <h2 class="card-title text-lg">Branding Studio</h2>
     </div>
+    <div class="w-8 h-0.5 bg-primary mb-3 rounded-full"></div>
+
+    <p class="text-sm text-base-content/60 mb-4">
+      Add your logo or studio name as a watermark on photos, with live canvas preview, custom fonts, opacity, and positioning.
+    </p>
+
+    <div class="flex items-center justify-between mb-4">
+      <span class="text-sm font-medium">Branding Status</span>
+      {% if event.branding_enabled %}
+        <span class="badge badge-soft badge-success gap-1">
+          <span class="icon-[tabler--circle-check] size-3.5"></span> Enabled
+        </span>
+      {% else %}
+        <span class="badge badge-soft badge-neutral gap-1">
+          <span class="icon-[tabler--circle-dashed] size-3.5"></span> Disabled
+        </span>
+      {% endif %}
+    </div>
+
+    <a href="{% url 'event_branding' event.event_id %}" class="btn btn-primary w-full" target="_blank">
+      <span class="icon-[tabler--wand] size-4"></span> Manage Branding
+    </a>
+  </div>
+</div>
 
     <!-- Back to dashboard -->
     <a href="{% url 'photographer' %}" class="btn btn-ghost w-full">
