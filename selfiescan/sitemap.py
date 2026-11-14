@@ -1,21 +1,7 @@
 from django.contrib.sitemaps import Sitemap
 from django.urls import reverse
-from photoapp.models import Photo
 from blog.models import Blog
 
-class EventSitemap(Sitemap):
-    changefreq = "weekly"
-    priority = 0.8
-
-    def items(self):
-        from photoapp.models import Event   # import your Event model
-        return Event.objects.all()
-
-    def lastmod(self, obj):
-        return obj.date   # replace with your actual field name
-
-    def location(self, obj):
-        return reverse("event_detail", args=[obj.event_id])   # obj.id is UUID
 
 
 class BlogSitemap(Sitemap):
@@ -45,7 +31,6 @@ class StaticViewSitemap(Sitemap):
     
 
 sitemaps = {
-    "photos": EventSitemap,
     "blogs": BlogSitemap,
     "static": StaticViewSitemap,
 }

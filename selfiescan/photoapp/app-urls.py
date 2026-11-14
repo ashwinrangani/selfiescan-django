@@ -24,6 +24,7 @@ from .views.public_gallery import public_gallery
 from .views.sessions.sessions import create_session, edit_session, delete_session
 from .views.upload_complete import upload_complete
 from .views.get_presigned_url import get_presigned_url
+from .views.mobile_turnstile.mobile_turnstile import mobile_turnstile
 
 urlpatterns = [
     path("", homepage, name='homepage'),
@@ -74,4 +75,5 @@ urlpatterns = [
     path('events/<uuid:event_id>/sessions/<int:pk>/delete/', delete_session, name='delete_session'),
     path('get-presigned-url/<uuid:event_id>/', get_presigned_url, name='get_presigned_url'),
     path('upload-complete/<uuid:event_id>/', upload_complete, name='upload_complete'),
+    path("mobile/turnstile/",mobile_turnstile, name="mobile_turnstile"),
     ]

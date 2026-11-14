@@ -28,6 +28,8 @@ from django.contrib.staticfiles.storage import staticfiles_storage
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('',include('photoapp.app-urls')),
+    path('api/v1/', include('photoapp.api.urls')),
+    path('_allauth/', include('allauth.headless.urls')),
     path('', include('blog.urls')),
     path('', include('chat.urls')),
     path("sitemap.xml", sitemap, {"sitemaps": sitemaps}, name="sitemap"),

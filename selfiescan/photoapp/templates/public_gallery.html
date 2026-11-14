@@ -1,6 +1,19 @@
 {% extends "base.html" %}
 {% load static %}
 {% block title %}{{ event.name }} - Gallery{% endblock %}
+{% block meta_description %}
+Explore the photo gallery of {{ event.name }}. View memorable moments captured by {{ studio_name|default:"the event photographer" }}.
+{% endblock %}
+
+{% block og_title %}
+{{ event.name }} – Event Photo Gallery | PhotoFlow
+{% endblock %}
+
+{% block og_description %}
+Explore the photographs from {{ event.name }}. View the event gallery and find your own photos using PhotoFlow's AI face recognition.
+{% endblock %}
+
+{% block og_type %}website{% endblock %}
 {% block main_padding %}!p-0{% endblock %}
 {% block content %}
 

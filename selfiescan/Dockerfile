@@ -6,6 +6,7 @@ RUN apt-get update && apt-get install -y \
     build-essential \
     cmake \
     libopenblas-dev \
+    libgomp1 \
     liblapack-dev \
     libx11-dev \
     libpq-dev \
@@ -47,7 +48,6 @@ COPY --from=builder /install /usr/local
 # Copy project
 COPY . .
 
-RUN python manage.py collectstatic --noinput
 
 EXPOSE 8000
 

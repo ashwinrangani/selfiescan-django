@@ -11,3 +11,5 @@ media/
 .git/
 .env
 node_modules/
+.env.*
+!.env.example

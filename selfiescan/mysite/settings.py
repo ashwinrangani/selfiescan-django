@@ -52,6 +52,7 @@ LOGGING = {
 env = environ.Env()
 ENV_FILE = os.getenv("ENV_FILE", ".env.dev")
 environ.Env.read_env(os.path.join(BASE_DIR, ENV_FILE))
+
 DEBUG = env.bool("DJANGO_DEBUG", default=False)
 SECRET_KEY = env("DJANGO_SECRET_KEY")
 
@@ -68,14 +69,14 @@ if not DEBUG:
 
 # ALLOWED_HOSTS = []
 ALLOWED_HOSTS = [
-    'photoflow.in', 'www.photoflow.in', 'localhost', '127.0.0.1','3.110.49.159', 
+    'hezuv.aiccloud.online', 'photoflow.in', 'www.photoflow.in', 'localhost', '127.0.0.1', 
 ]
 
 CSRF_TRUSTED_ORIGINS = [
     'http://localhost:82',
     'http://127.0.0.1:82',
-    'http://3.110.49.159:82',
-    'https://3.110.49.159:82',
+    'https://hezuv.aiccloud.online',
+    'http://148.113.17.68:40072',
     'http://photoflow.in',
     'http://www.photoflow.in',
     'https://photoflow.in',
@@ -109,6 +110,8 @@ INSTALLED_APPS = [
     'photoapp',
     'allauth',
     'allauth.account',
+    'allauth.headless',
+    "corsheaders",
     'allauth.socialaccount',
     'allauth.socialaccount.providers.google',
     'rest_framework',
@@ -121,7 +124,9 @@ SITE_ID = 1
 ACCOUNT_DEFAULT_HTTP_PROTOCOL = "https"
 
 MIDDLEWARE = [
+    "corsheaders.middleware.CorsMiddleware",
     'django.middleware.security.SecurityMiddleware',
+    'photoapp.middleware.MobileSignupTurnstileMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -129,6 +134,7 @@ MIDDLEWARE = [
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
     "allauth.account.middleware.AccountMiddleware",
+    
 ]
 
 
@@ -139,6 +145,21 @@ LOGIN_REDIRECT_URL = "/photographer/"  # Redirect after login
 ACCOUNT_LOGOUT_REDIRECT_URL = "/"  # Redirect after logout
 ACCOUNT_SIGNUP_REDIRECT_URL = "/"  # Redirect after signup
 ACCOUNT_USERNAME_REQUIRED = True
+
+from corsheaders.defaults import default_headers
+
+CORS_ALLOW_HEADERS = (
+    *default_headers,
+    "x-session-token",
+    "x-email-verification-key",
+    "x-password-reset-key",
+)
+CORS_ALLOW_CREDENTIALS = True
+
+CORS_ALLOWED_ORIGIN_REGEXES = [
+    r"^http://localhost:\d+$",
+    r"^http://127\.0\.0\.1:\d+$",
+]
 
 
 
@@ -154,17 +175,7 @@ SOCIALACCOUNT_PROVIDERS = {
             'key': ''
         }
     },
-    'facebook': {
-        # For each OAuth based provider, either add a ``SocialApp``
-        # (``socialaccount`` app) containing the required client
-        # credentials, or list them here:
-        'APP': {
-            'client_id': env('GOOGLE_CLIENT_ID'),
-            'secret': env('GOOGLE_CLIENT_SECRET'),
-            'key': ''
-        }
-    },
-    
+        
 }
 
 RAZORPAY_KEY_ID = "rzp_test_in0Ik9ppHr9Jvx"
@@ -232,17 +243,27 @@ CHANNEL_LAYERS = {
 #         'NAME': BASE_DIR / 'db.sqlite3',
 #     }
 # }
+
+# DATABASES = {
+#     'default': {
+#         'ENGINE': 'django.db.backends.postgresql',
+#         'NAME': 'photoflowdb',
+#         'USER': env("RDS_USER"),
+#         'PASSWORD': env("RDS_PASSWORD"),
+#         'HOST': 'photoflow-db.cnesu4oqerls.ap-south-1.rds.amazonaws.com',
+#         'PORT': '5432',
+#     }
+# }
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.postgresql',
-        'NAME': 'photoflowdb',
-        'USER': env("RDS_USER"),
-        'PASSWORD': env("RDS_PASSWORD"),
-        'HOST': 'photoflow-db.cnesu4oqerls.ap-south-1.rds.amazonaws.com',
-        'PORT': '5432',
+        'NAME': env('DB_NAME', default='photoflow_local'),
+        'USER': env('DB_USER', default='postgres'),
+        'PASSWORD': env('DB_PASSWORD', default='photoflow-local'),
+        'HOST': env('DB_HOST', default='127.0.0.1'),
+        'PORT': env('DB_PORT', default='5432'),
     }
 }
-
 
 # Password validation
 # https://docs.djangoproject.com/en/5.1/ref/settings/#auth-password-validators
@@ -328,3 +349,7 @@ TURNSTILE_SECRET_KEY = env("TURNSTILE_SECRET_KEY")
 ACCOUNT_FORMS = {
     "signup": "photoapp.forms.CustomSignupForm",
 }
+TURNSTILE_ALLOWED_HOSTNAMES = [
+    "photoflow.in",
+    "www.photoflow.in",
+]
