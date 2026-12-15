@@ -25,7 +25,7 @@ class MobileSignupTurnstileMiddleware:
             },
             status=status,
         )
-    print(">>> MobileSignupTurnstileMiddleware EXECUTED")
+    
     def __call__(self, request):
 
         signup_path = "/_allauth/app/v1/auth/signup"
@@ -55,7 +55,7 @@ class MobileSignupTurnstileMiddleware:
 
         # Verify the token directly with Cloudflare.
         try:
-            print(">>> Calling Cloudflare Siteverify")
+            
             response = requests.post(
                 "https://challenges.cloudflare.com/turnstile/v0/siteverify",
                 data={
@@ -67,7 +67,7 @@ class MobileSignupTurnstileMiddleware:
 
             response.raise_for_status()
             result = response.json()
-            print(">>> Cloudflare Siteverify response:", result)
+            
 
         except (requests.RequestException, ValueError):
             return self._error(

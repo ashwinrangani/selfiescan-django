@@ -1,16 +1,12 @@
 # find_photos.py (modified)
 from django.shortcuts import render, get_object_or_404
 from django.http import JsonResponse
-import face_recognition
-import numpy as np
-from ..models import FaceEncoding, Event, Photo, SiteStats
+from ..models import Event, Photo, SiteStats
 import logging
-import cv2
 import boto3
 from botocore.exceptions import ClientError, NoCredentialsError
 from django.conf import settings
-import tempfile
-from PIL import Image, ImageOps
+from PIL import Image
 from io import BytesIO
 from django.db.models import F
 from photoapp.utils.concurrency import try_acquire_slot, release_slot
@@ -23,14 +19,6 @@ rekognition = boto3.client(
     aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
     aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY
 )
-
-def resize_image_for_processing(image, max_width=600):
-    height, width = image.shape[:2]
-    if width > max_width:
-        scaling_factor = max_width / width
-        new_size = (int(width * scaling_factor), int(height * scaling_factor))
-        image = cv2.resize(image, new_size, interpolation=cv2.INTER_AREA)
-    return image
 
 logger = logging.getLogger(__name__)
 
@@ -54,100 +42,28 @@ def load_resize_for_rekognition_selfie(file_obj, max_side=1600):
     return buffer.getvalue()
 
 
-def find_matches(selfie_file, event_id, tolerance=0.55):
+
+def find_matches(selfie_file, event_id):
     image_bytes = load_resize_for_rekognition_selfie(selfie_file)
-    # Rekognition: Search faces
-    use_rekognition = True
+
+    collection_id = f"event_{event_id}"
+
+    response = rekognition.search_faces_by_image(
+        CollectionId=collection_id,
+        Image={"Bytes": image_bytes},
+        FaceMatchThreshold=90
+    )
+
     matched_photos = []
-    try:
-        if use_rekognition:
-            collection_id = f"event_{event_id}"
-            
-            # Search faces in selfie against collection
-            
-            search_response = rekognition.search_faces_by_image(
-                CollectionId=collection_id,
-                Image={'Bytes': image_bytes},
-                FaceMatchThreshold=86  # Confidence threshold (adjust as needed)
-            )
-            
-            if 'FaceMatches' in search_response:
-                for match in search_response['FaceMatches']:
-                    # ExternalImageId is our photo.id
-                    photo_id = int(match['Face']['ExternalImageId'])
-                    similarity = match['Similarity']  # 0-100 score
-                    matched_photos.append((photo_id, similarity))  # Normalize to distance-like (lower better)
-                    logger.info(f"Rekognition match: photo {photo_id} with similarity {similarity}%")
-            
-            if matched_photos:
-                matched_photos.sort(key=lambda x: x[1])  # Sort by 'distance'
-                logger.info(f"Rekognition found {len(matched_photos)} matches")
-                return matched_photos
-        
-    except (ClientError, NoCredentialsError) as e:
-        logger.warning(f"Rekognition search failed for event {event_id}: {e}. Falling back to face_recognition.")
-        use_rekognition = False
-    
 
-    # Fallback to face_recognition
-    if not use_rekognition or not matched_photos:
-        selfie_file.seek(0)
-        file_bytes = selfie_file.read()
-        np_img = np.frombuffer(file_bytes, np.uint8)
-        image = cv2.imdecode(np_img, cv2.IMREAD_COLOR)
+    for match in response.get("FaceMatches", []):
+        photo_id = int(match["Face"]["ExternalImageId"])
+        similarity = match["Similarity"]
 
-        if image is None:
-            return f"Failed to load image for photo {image.name}"
-        
-        resized_image = resize_image_for_processing(image)
-        image = np.array(resized_image)
-        # Step 1: Detect faces in selfie
-        selfie_locations = face_recognition.face_locations(image, number_of_times_to_upsample=2)
-        logger.info(f"Fallback: Detected {len(selfie_locations)} face locations: {selfie_locations}")
+        matched_photos.append((photo_id, similarity))
 
-        if not selfie_locations:
-            logger.warning("No face detected in uploaded selfie")
-            return []
-
-        # Step 2: Encode all faces from the selfie
-        selfie_encodings = []
-        for idx, loc in enumerate(selfie_locations):
-            encoding = face_recognition.face_encodings(image, [loc])[0]
-            selfie_encodings.append(encoding)
-            logger.info(f"Selfie encoding {idx} sample: {encoding[:5]}...")
-
-        if not selfie_encodings:
-            logger.warning("No face encoding generated for selfie")
-            return []
-
-        # Step 3: Fetch known encodings from DB
-        all_face_encodings = FaceEncoding.objects.filter(photo__event__event_id=event_id)
-
-        known_encodings = [np.frombuffer(enc.encoding, dtype=np.float64) for enc in all_face_encodings]
-        known_photo_ids = [enc.photo.id for enc in all_face_encodings]
-
-        if not known_encodings:
-            logger.warning(f"No known face encodings found for event {event_id}")
-            return []
-
-        known_encodings_np = np.array(known_encodings)
-        logger.info(f"Comparing {len(selfie_encodings)} selfie encodings to {len(known_encodings_np)} known encodings")
-
-        # Step 4: Match each selfie encoding
-        best_matches = {}
-        for selfie_encoding in selfie_encodings:
-            distances = np.linalg.norm(known_encodings_np - selfie_encoding, axis=1)
-            for idx, distance in enumerate(distances):
-                if distance <= tolerance:
-                    photo_id = known_photo_ids[idx]
-                    if photo_id not in best_matches or distance < best_matches[photo_id]:
-                        best_matches[photo_id] = float(distance)
-
-        # Step 5: Return as list of (photo_url, distance)
-        matched_photos = [(photo_id, dist) for photo_id, dist in best_matches.items()]
-        
-        logger.info(f"Fallback: Total matched photos: {len(matched_photos)}")
-        return matched_photos
+    # Highest similarity first
+    matched_photos.sort(key=lambda x: x[1], reverse=True)
 
     return matched_photos
 
@@ -158,6 +74,13 @@ def get_variant_urls(photo, event):
     Decide branded vs normal and return variant URLs.
     """
 
+    image_for_download = (
+    photo.branded_image
+    if photo.branded_image
+    else photo.large_image
+    if photo.large_image
+    else photo.image
+)
     if event.branding_enabled and photo.is_branded and photo.branded_image:
         image_for_download = photo.branded_image
         return {
@@ -166,7 +89,6 @@ def get_variant_urls(photo, event):
             "download": generate_presigned_download(image_for_download),
         }
 
-    image_for_download = photo.large_image if photo.large_image else photo.image
     return {
         "thumb": photo.thumb_image.url if photo.thumb_image else photo.image.url,
         "medium": photo.medium_image.url if photo.medium_image else photo.image.url,

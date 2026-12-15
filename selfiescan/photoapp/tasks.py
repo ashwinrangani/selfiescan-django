@@ -1,18 +1,14 @@
 from celery import shared_task
-import face_recognition
-from humanfriendly import text
-import numpy as np
 from PIL import Image, ImageOps
 import logging,os
-import cv2
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 import boto3
-from botocore.exceptions import ClientError, NoCredentialsError,EndpointConnectionError
-from qrcode import image
-from rest_framework import response
+from botocore.exceptions import ClientError,EndpointConnectionError
 import mysite.settings as settings
 from io import BytesIO
+import boto3
+from django.conf import settings
 from .utils.image_variants import generate_variant, VARIANTS
 from .utils.convert_to_jpeg import convert_original_to_jpeg_if_needed
 logger = logging.getLogger(__name__)
@@ -45,31 +41,8 @@ def get_or_create_collection(event_id):
             raise
     return collection_id
 
-def load_and_correct_image(file_obj, max_side=2000):
-    try:
-        img = Image.open(file_obj).convert("RGB")
-        img = ImageOps.exif_transpose(img)
-        
-        if max(img.size) > max_side:
-            img.thumbnail((max_side,max_side), Image.LANCZOS)
-        # Convert to OpenCV format for fallback
-        image_cv = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
-        return image_cv
-    except Exception as e:
-        logger.error(f"[ERROR] Failed to process image: {e}")
-        return None
 
-def resize_image_for_processing(image, max_side=1600):
-    h, w = image.shape[:2]
-    scale = max_side / max(h, w)
 
-    if scale < 1:
-        image = cv2.resize(
-            image,
-            (int(w * scale), int(h * scale)),
-            interpolation=cv2.INTER_AREA
-        )
-    return image
 
 def load_resize_for_rekognition(file_obj, max_side=4000):
     img = Image.open(file_obj).convert("RGB")
@@ -131,127 +104,114 @@ def trigger_branding_if_enabled(photo):
         branded_photo.delay(photo.id)      
         
 # face encoding of uploaded photos (Rekognition + fallback)
-@shared_task(bind=True,acks_late=True,autoretry_for=(ClientError, EndpointConnectionError),retry_backoff=True,retry_jitter=True,retry_kwargs={"max_retries": 3})
+
+@shared_task(
+    bind=True,
+    acks_late=True,
+    autoretry_for=(ClientError, EndpointConnectionError),
+    retry_backoff=True,
+    retry_jitter=True,
+    retry_kwargs={"max_retries": 3}
+)
 def process_photo(self, photo_id):
-    from .models import Photo, FaceEncoding
+    from .models import Photo
 
     try:
         photo = Photo.objects.get(id=photo_id)
-        
+
         if photo.is_processed:
             return f"Photo {photo_id} already processed"
-        
+
         _, ext = os.path.splitext(photo.image.name)
         if ext.lower() in {".heic", ".heif", ".avif"}:
             convert_original_to_jpeg_if_needed(photo)
             photo.refresh_from_db()
-        
+
         image_name = photo.image.name
         bucket = settings.AWS_STORAGE_BUCKET_NAME
 
-        
-
-        if FaceEncoding.objects.filter(photo=photo).exists():
-            photo.is_processed = True
-            photo.save(update_fields=["is_processed"])
-            trigger_branding_if_enabled(photo)
-            return f"Encodings already exist for photo {photo_id}"
-
         collection_id = get_or_create_collection(photo.event.event_id)
-        index_response = None
 
         # --------------------
-        # Try Rekognition
+        # Rekognition indexing
         # --------------------
         try:
             index_response = rekognition.index_faces(
                 CollectionId=collection_id,
-                Image={'S3Object': {'Bucket': bucket, 'Name': image_name}},
+                Image={
+                    "S3Object": {
+                        "Bucket": bucket,
+                        "Name": image_name
+                    }
+                },
                 ExternalImageId=str(photo.id)
             )
 
         except ClientError as e:
             error_code = e.response["Error"]["Code"]
 
-            if error_code in ("InvalidImageFormatException", "ValidationException"):
+            if error_code in (
+                "InvalidImageFormatException",
+                "ValidationException"
+            ):
                 logger.warning(
                     f"S3Object failed ({error_code}) for {photo_id}, "
-                    f"retrying with resized bytes"
+                    "retrying with resized bytes"
                 )
 
-                with default_storage.open(image_name, 'rb') as f:
-                    image_bytes = load_resize_for_rekognition(f, max_side=4000)
+                with default_storage.open(image_name, "rb") as f:
+                    image_bytes = load_resize_for_rekognition(
+                        f,
+                        max_side=4000
+                    )
 
                 index_response = rekognition.index_faces(
                     CollectionId=collection_id,
-                    Image={'Bytes': image_bytes},
+                    Image={"Bytes": image_bytes},
                     ExternalImageId=str(photo.id)
                 )
 
             else:
-                # AWS outage / permissions / throttling → fallback
-                logger.warning(
-                    f"Rekognition failed for {photo_id} ({error_code}), "
-                    f"falling back to face_recognition"
-                )
-                index_response = None
+                # Do not fall back to local face recognition.
+                # Let the task retry or report the AWS error.
+                raise
 
         # --------------------
-        # Rekognition success path
+        # Process indexed photo
         # --------------------
-        if index_response and "FaceRecords" in index_response:
-            face_records = index_response.get("FaceRecords", [])
-            face_count = len(face_records)
+        face_records = index_response.get("FaceRecords")
 
-            logger.info(f"Rekognition indexed {face_count} faces for {photo_id}")
-            generate_photo_variants(photo)
-            photo.is_processed = True
-            photo.save(update_fields=["is_processed"])
-            trigger_branding_if_enabled(photo)
-
-            return f"Photo {photo_id} processed with Rekognition: {face_count} faces"
-
-      
-        # Fallback: face_recognition
-       
-        logger.info(f"Using fallback face_recognition for photo {photo_id}")
-
-        with default_storage.open(image_name, 'rb') as f:
-            image = load_and_correct_image(f)
-
-        if image is None:
-            photo.is_processed = True
-            photo.save()
-            trigger_branding_if_enabled(photo)
-            return f"Failed to load image for photo {photo_id}"
-
-        image = resize_image_for_processing(image)
-        face_locations = face_recognition.face_locations(image, number_of_times_to_upsample=1)
-
-        if not face_locations:
-            photo.is_processed = True
-            photo.save()
-            trigger_branding_if_enabled(photo)
-            return f"No faces found (fallback) for photo {photo_id}"
-
-        for loc in face_locations:
-            encoding = face_recognition.face_encodings(image, [loc])[0]
-            FaceEncoding.objects.create(
-                photo=photo,
-                encoding=np.array(encoding).tobytes()
+        if face_records is None:
+            raise RuntimeError(
+                f"Rekognition returned no FaceRecords for photo {photo_id}"
             )
+
+        face_count = len(face_records)
+
+        logger.info(
+            f"Rekognition indexed {face_count} faces for photo {photo_id}"
+        )
+
+        # Generate variants even when no faces are detected.
         generate_photo_variants(photo)
+
         photo.is_processed = True
         photo.save(update_fields=["is_processed"])
+
         trigger_branding_if_enabled(photo)
 
-        return f"Photo {photo_id} processed with fallback: {len(face_locations)} faces"
+        return (
+            f"Photo {photo_id} processed with Rekognition: "
+            f"{face_count} faces"
+        )
 
     except Photo.DoesNotExist as e:
         raise self.retry(exc=e, countdown=2)
 
     except Exception as e:
-        logger.error(f"Fatal error processing photo {photo_id}: {e}")
+        logger.error(
+            f"Fatal error processing photo {photo_id}: {e}"
+        )
         raise self.retry(exc=e)
 
 # This task is for re-running pending processing of the photos of the event 
@@ -296,27 +256,19 @@ def load_font(size, style="modern"):
     except Exception:
         return ImageFont.load_default()
     
-def apply_logo_premium(image, logo, position, opacity=220):
-    """Paste logo with configurable opacity and a subtle drop shadow."""
-    # Adjust logo opacity
-    r, g, b, a = logo.split()
-    a = a.point(lambda x: int(x * opacity / 255))
-    logo = Image.merge("RGBA", (r, g, b, a))
+def apply_logo_premium(image, logo, position, opacity=255):
+    """Apply logo with configurable opacity and no shadow or effects."""
 
-    # Drop shadow: a blurred dark version offset by a few pixels
-    shadow = Image.new("RGBA", image.size, (0, 0, 0, 0))
-    shadow_logo = Image.new("RGBA", logo.size, (0, 0, 0, 160))
-    shadow_logo.putalpha(a)  # same shape as logo
-    shadow_offset = (position[0] + 3, position[1] + 3)
-    shadow.paste(shadow_logo, shadow_offset, shadow_logo)
+    logo = logo.copy()
 
-    # Apply gaussian blur to shadow
-    from PIL import ImageFilter
-    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=4))
+    # Apply the selected opacity exactly once
+    alpha = logo.getchannel("A")
+    alpha = alpha.point(lambda x: x * opacity // 255)
+    logo.putalpha(alpha)
 
-    # Composite: shadow first, then logo
-    image = Image.alpha_composite(image, shadow)
-    image.paste(logo, position, logo)
+    # Composite logo without modifying surrounding photo pixels
+    image.alpha_composite(logo, dest=position)
+
     return image
 
 def compute_position(event, element_w, element_h, img_w, img_h, margin=30):
@@ -331,42 +283,30 @@ def compute_position(event, element_w, element_h, img_w, img_h, margin=30):
 
 
 def apply_text_premium(image, text, font, position, text_color=(255, 255, 255, 150)):
-    """Text with frosted-glass background, properly vertically centered."""
+    """Draw clean text without background, shadow, or visual effects."""
+
     tx, ty = position
+
     temp = Image.new("RGBA", (1, 1))
     d = ImageDraw.Draw(temp)
+
     bbox = d.textbbox((0, 0), text, font=font)
-    tw = bbox[2] - bbox[0]
     th = bbox[3] - bbox[1]
+
     bbox_top_offset = bbox[1]
+    text_y = ty - bbox_top_offset
 
-    pad_x, pad_y = 18, 10
-    pill_w = tw + pad_x * 2
-    pill_h = th + pad_y * 2
-
-    # Frosted glass background
-    region_box = (tx - pad_x, ty - pad_y, tx - pad_x + pill_w, ty - pad_y + pill_h)
-    region = image.crop(region_box).convert("RGBA")
-    from PIL import ImageFilter, ImageEnhance
-    blurred = region.filter(ImageFilter.GaussianBlur(radius=12))
-    darkened = ImageEnhance.Brightness(blurred).enhance(0.75)
-    overlay = Image.new("RGBA", darkened.size, (0, 0, 0, 40))
-    frosted = Image.alpha_composite(darkened, overlay)
-    image.paste(frosted, (region_box[0], region_box[1]))
-
-    # Vertically center text
-    center_y = (ty - pad_y + ty - pad_y + pill_h) // 2
-    text_y = center_y - th // 2 - bbox_top_offset
-
-    # Shadow layer via alpha_composite — respects opacity
-    
-
-    # Text layer via alpha_composite — respects opacity
+    # Draw text on a transparent layer
     text_layer = Image.new("RGBA", image.size, (0, 0, 0, 0))
-    ImageDraw.Draw(text_layer).text((tx, text_y), text, font=font, fill=text_color)
-    image = Image.alpha_composite(image, text_layer)
 
-    return image
+    ImageDraw.Draw(text_layer).text(
+        (tx, text_y),
+        text,
+        font=font,
+        fill=text_color,
+    )
+
+    return Image.alpha_composite(image, text_layer)
 
 def apply_text_plain(image, text, font, position, text_color=(255, 255, 255, 80)):
     tx, ty = position
@@ -474,126 +414,412 @@ def apply_text_diagonal(image, text, font, opacity=150, num_lines=3):
 
     return result
 
-@shared_task(bind=True, acks_late=True, autoretry_for=(Exception,), retry_backoff=True, retry_jitter=True)
+def apply_event_branding(image, event, logo_template=None):
+    width, height = image.size
+    margin = 30
+
+    logo_scale = getattr(event, "branding_logo_scale", 100) / 100
+    text_scale = getattr(event, "branding_text_scale", 100) / 100
+
+    if logo_template is not None:
+        logo = logo_template.copy()
+
+        # Smaller proportional base size
+        max_logo_width = width * 0.12
+        max_logo_height = height * 0.10
+
+        base_scale = min(
+            max_logo_width / logo.width,
+            max_logo_height / logo.height,
+            1,
+        )
+
+        # Apply user's selected scale
+        final_scale = base_scale * logo_scale
+
+        logo_width = max(1, int(logo.width * final_scale))
+        logo_height = max(1, int(logo.height * final_scale))
+
+        # Ensure logo stays within image boundaries
+        max_width = max(1, width - (margin * 2))
+        max_height = max(1, height - (margin * 2))
+
+        fit_scale = min(
+            1,
+            max_width / logo_width,
+            max_height / logo_height,
+        )
+
+        logo_width = max(1, int(logo_width * fit_scale))
+        logo_height = max(1, int(logo_height * fit_scale))
+
+        logo = logo.resize(
+            (logo_width, logo_height),
+            Image.Resampling.LANCZOS,
+        )
+
+        position = compute_position(
+            event,
+            logo_width,
+            logo_height,
+            width,
+            height,
+            margin=margin,
+        )
+
+        opacity = int(event.branding_opacity * 255 / 100)
+
+        return apply_logo_premium(
+            image, logo, position, opacity=opacity,
+        )
+
+    if event.branding_text:
+        text = event.branding_text.strip()
+
+        base_font_size = max(min(int(width * 0.025), 80), 20)
+        font_size = max(1, int(base_font_size * text_scale))
+
+        font = load_font(size=font_size, style=event.branding_font)
+
+        temp = Image.new("RGBA", (1, 1))
+        bbox = ImageDraw.Draw(temp).textbbox((0, 0), text, font=font)
+        text_w = bbox[2] - bbox[0]
+        text_h = bbox[3] - bbox[1]
+
+        position = compute_position(
+            event, text_w, text_h,
+            width, height, margin=margin,
+        )
+
+        alpha = int(event.branding_opacity * 255 / 100)
+        text_color = (255, 255, 255, alpha)
+
+        text_style = getattr(event, "branding_text_style", "box")
+
+        if text_style == "plain":
+            return apply_text_plain(
+                image, text, font, position, text_color=text_color,
+            )
+
+        if text_style == "diagonal":
+            return apply_text_diagonal(
+                image, text, font, opacity=alpha, num_lines=3,
+            )
+
+        return apply_text_premium(
+            image, text, font, position, text_color=text_color,
+        )
+
+    return image
+
+@shared_task(
+    bind=True,
+    acks_late=True,
+    autoretry_for=(Exception,),
+    retry_backoff=True,
+    retry_jitter=True,
+)
 def branded_photo(self, photo_id):
+    from .models import Photo
+
     try:
-        from .models import Photo
         photo = Photo.objects.get(id=photo_id)
         event = photo.event
 
         if not event.branding_enabled:
-            logger.info(f"Branding not enabled for event {event.id}. Skipping branding for photo {photo_id}.")
+            logger.info(f"Branding not enabled for event {event.id}.")
             return f"Branding not enabled for photo {photo_id}"
 
         if not photo.is_processed:
-            logger.warning(f"Photo {photo_id} not yet processed. Skipping branding.")
+            logger.warning(f"Photo {photo_id} not yet processed.")
             return f"Photo {photo_id} not processed"
 
         if photo.is_branded:
             logger.info(f"Photo {photo_id} already branded.")
             return f"Photo {photo_id} already branded"
 
-        image_name = photo.large_image.name or photo.image.name
-        with default_storage.open(image_name, 'rb') as f:
-            image = Image.open(f)
-            exif = image.getexif()
-            image = image.convert("RGBA")
+               
+        # STEP 1: Load original uploaded image
+        # --------------------------------------------------
+        # Select source image
 
-        if image is None:
-            logger.error(f"Failed to load image for branding photo {photo_id}")
-            return f"Failed to load image for branding photo {photo_id}"
+        if photo.large_image and photo.large_image.name:
+            source_field = photo.large_image
+            logger.info(f"Using large image for branding: {photo_id}")
+        else:
+            source_field = photo.image
+            logger.info(f"Large image unavailable, using original: {photo_id}")
 
-        logger.info(f"Image loaded: size={image.size}, mode={image.mode}")
-        width, height = image.size
-        right_margin = 30
-        margin = 30
+        if not source_field or not source_field.name:
+            raise ValueError(f"No source image available for photo {photo_id}")
+
+        with default_storage.open(source_field.name, "rb") as f:
+            source = Image.open(f)
+            exif = source.getexif()
+            source_image = source.convert("RGBA")
+
+        logger.info(f"Selected source dimensions: {source_image.size}")
+
+        # --------------------------------------------------
+        # STEP 2: Get existing medium dimensions
+        # --------------------------------------------------
+
+        if not photo.medium_image or not photo.medium_image.name:
+            raise ValueError(f"Medium image missing for photo {photo_id}")
+
+        with default_storage.open(photo.medium_image.name, "rb") as f:
+            medium_size = Image.open(f).size
+
+        medium_image = source_image.resize(
+            medium_size,
+            Image.Resampling.LANCZOS
+        )
+
+        # --------------------------------------------------
+        # STEP 3: Load and prepare logo once
+        # --------------------------------------------------
+
+        logo_template = None
 
         if event.branding_image and event.branding_image.name:
-            with default_storage.open(event.branding_image.name, 'rb') as logo_file:
-                logo = Image.open(logo_file).convert("RGBA")
-            has_alpha = logo.getchannel('A').getextrema() != (255, 255)
-            logger.info(f"Logo loaded: size={logo.size}, mode={logo.mode}, has_alpha={has_alpha}")
+            with default_storage.open(event.branding_image.name, "rb") as f:
+                logo_template = Image.open(f).convert("RGBA")
 
-            if not has_alpha:
-                logger.warning(f"Logo for event {event.id} has no transparency.")
+            alpha_mask = logo_template.getchannel("A").point(
+                lambda a: 255 if a > 10 else 0
+            )
+            bbox = alpha_mask.getbbox()
 
-            logo_aspect = logo.width / logo.height
-            is_wide_logo = logo_aspect > 2
-            logger.info(f"Logo aspect ratio: {logo_aspect}, is_wide_logo={is_wide_logo}")
+            if bbox:
+                logo_template = logo_template.crop(bbox)
 
-            if is_wide_logo:
-                logo_max_height = min(int(height * 0.1), 100)
-                logo_height = logo_max_height
-                logo_width = int(logo_height * logo_aspect)
-                max_allowed_width = min(int(width * 0.5), 600)
-                if logo_width > max_allowed_width:
-                    logo_width = max_allowed_width
-                    logo_height = int(logo_width / logo_aspect)
-                logger.info(f"Scaling wide logo by height: new_size=({logo_width}, {logo_height})")
-            else:
-                logo_max_width = min(int(width * 0.15), 300)
-                logo_width = logo_max_width
-                logo_height = int(logo_width / logo_aspect)
-                logger.info(f"Scaling compact logo by width: new_size=({logo_width}, {logo_height})")
+        # --------------------------------------------------
+        # STEP 4: Apply branding to both images
+        # --------------------------------------------------
 
-            if logo_width > (width - right_margin):
-                logo_width = width - right_margin
-                logo_height = int(logo_width / logo_aspect)
-                logger.info(f"Adjusted logo to fit within image: new_size=({logo_width}, {logo_height})")
+        branded_original = apply_event_branding(
+    source_image, event, logo_template,
+)
 
-            logo = logo.resize((logo_width, logo_height), Image.Resampling.LANCZOS)
-            logo_position = compute_position(event, logo_width, logo_height, width, height, margin=margin)
-            opacity_255 = int(event.branding_opacity * 255 / 100)
-            image = apply_logo_premium(image, logo, logo_position, opacity=opacity_255)
-            logger.info(f"Logo pasted at position={logo_position}")
+        medium_image = apply_event_branding(
+            medium_image, event, logo_template,
+        )
 
-        elif event.branding_text:
-            text = event.branding_text.strip()
-            font_size = max(min(int(width * 0.025), 80), 20)
-            font = load_font(size=font_size, style=event.branding_font)
+        # --------------------------------------------------
+        # STEP 5: Prepare JPEG outputs
+        # --------------------------------------------------
 
-            temp = Image.new("RGBA", (1, 1))
-            bbox = ImageDraw.Draw(temp).textbbox((0, 0), text, font=font)
-            text_w, text_h = bbox[2] - bbox[0], bbox[3] - bbox[1]
-            text_position = compute_position(event, text_w, text_h, width, height, margin=margin)
+        def prepare_jpeg(image, quality):
+            image = image.convert("RGB")
+            output = io.BytesIO()
 
-            text_style = getattr(event, "branding_text_style", "box")
+            image_exif = exif
 
-            if text_style == "plain":
-                alpha = int(event.branding_opacity * 255 / 100)
-                image = apply_text_plain(image, text, font, text_position, text_color=(255, 255, 255, alpha))
-            elif text_style == "diagonal":
-                alpha = int(event.branding_opacity * 255 / 100)
-                image = apply_text_diagonal(image, text, font, opacity=alpha, num_lines=3)
-            else:
-                alpha = int(event.branding_opacity * 255 / 100)
-                image = apply_text_premium(image, text, font, text_position, text_color=(255, 255, 255, alpha))
-                
-        image = image.convert("RGB")
-        buffer = io.BytesIO()
-        
-        exif = image.getexif()
-        
-        exif[0x010E] = f"Event: {event.name}"                          # ImageDescription
-        exif[0x013B] = event.studio_name or event.photographer.get_full_name()  # Artist
-        exif[0x8298] = event.photographer.get_full_name() if event.photographer else event.studio_name    # Copyright
-        exif[0x0131] = f"photoflow.in"          # Software
-        image.save(buffer, format="JPEG", quality=97, subsampling=0, exif=exif.tobytes())
-        branded_file = ContentFile(buffer.getvalue())
+            image_exif[0x010E] = f"Event: {event.name}"
+            image_exif[0x013B] = (
+                event.studio_name
+                or (
+                    event.photographer.get_full_name()
+                    if event.photographer else ""
+                )
+            )
+            image_exif[0x8298] = (
+                event.photographer.get_full_name()
+                if event.photographer
+                else (event.studio_name or "")
+            )
+            image_exif[0x0131] = "photoflow.in"
+
+            image.save(
+                output,
+                format="JPEG",
+                quality=quality,
+                subsampling=0,
+                exif=image_exif.tobytes(),
+            )
+
+            return ContentFile(output.getvalue())
+
+        # Prepare both completely before writing to storage.
+        branded_large_file = prepare_jpeg(branded_original, quality=97)
+        branded_medium_file = prepare_jpeg(medium_image, quality=80)
+
+        # --------------------------------------------------
+        # STEP 6: Save both images
+        # --------------------------------------------------
 
         filename = f"{photo_id}_branded.jpg"
-        photo.branded_image.save(filename, branded_file, save=False)
+
+        photo.branded_image.save(
+            filename,
+            branded_large_file,
+            save=False,
+        )
+
+        # Overwrite the existing medium image directly in S3
+        s3_client = boto3.client(
+            "s3",
+            aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
+            aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY,
+            region_name=settings.AWS_S3_REGION_NAME,
+        )
+
+        medium_key = photo.medium_image.name
+
+        s3_client.put_object(
+            Bucket=settings.AWS_STORAGE_BUCKET_NAME,
+            Key=medium_key,
+            Body=branded_medium_file.read(),
+            ContentType="image/jpeg",
+            CacheControl="public, max-age=86400",
+        )
         photo.is_branded = True
-        photo.save(update_fields=["branded_image", "is_branded"])
-        logger.info(f"Photo {photo_id} branded and saved successfully")
+
+        photo.save(
+            update_fields=[
+                "branded_image",
+                "is_branded",
+            ]
+        )
+
+        logger.info(
+            f"Photo {photo_id}: branded medium and large images saved."
+        )
+
         return f"Photo {photo_id} branded successfully"
 
     except Photo.DoesNotExist:
         logger.error(f"Photo {photo_id} not found")
         return f"Photo {photo_id} not found"
+
     except Exception as e:
-        logger.error(f"Error branding photo {photo_id}: {str(e)}")
-        raise self.retry(exc=e)
+        logger.exception(f"Error branding photo {photo_id}: {str(e)}")
+        raise
+# @shared_task(bind=True, acks_late=True, autoretry_for=(Exception,), retry_backoff=True, retry_jitter=True)
+# def branded_photo(self, photo_id):
+#     try:
+#         from .models import Photo
+#         photo = Photo.objects.get(id=photo_id)
+#         event = photo.event
+
+#         if not event.branding_enabled:
+#             logger.info(f"Branding not enabled for event {event.id}. Skipping branding for photo {photo_id}.")
+#             return f"Branding not enabled for photo {photo_id}"
+
+#         if not photo.is_processed:
+#             logger.warning(f"Photo {photo_id} not yet processed. Skipping branding.")
+#             return f"Photo {photo_id} not processed"
+
+#         if photo.is_branded:
+#             logger.info(f"Photo {photo_id} already branded.")
+#             return f"Photo {photo_id} already branded"
+
+#         image_name = photo.large_image.name or photo.image.name
+#         with default_storage.open(image_name, 'rb') as f:
+#             image = Image.open(f)
+#             exif = image.getexif()
+#             image = image.convert("RGBA")
+
+#         if image is None:
+#             logger.error(f"Failed to load image for branding photo {photo_id}")
+#             return f"Failed to load image for branding photo {photo_id}"
+
+#         logger.info(f"Image loaded: size={image.size}, mode={image.mode}")
+#         width, height = image.size
+#         right_margin = 30
+#         margin = 30
+
+#         if event.branding_image and event.branding_image.name:
+#             with default_storage.open(event.branding_image.name, 'rb') as logo_file:
+#                 logo = Image.open(logo_file).convert("RGBA")
+#             has_alpha = logo.getchannel('A').getextrema() != (255, 255)
+#             logger.info(f"Logo loaded: size={logo.size}, mode={logo.mode}, has_alpha={has_alpha}")
+
+#             if not has_alpha:
+#                 logger.warning(f"Logo for event {event.id} has no transparency.")
+#             # Trim transparent padding so the visible logo sits exactly at the margin
+#             alpha_mask = logo.getchannel("A").point(lambda a: 255 if a > 10 else 0)
+#             bbox = alpha_mask.getbbox()
+#             if bbox:
+#                 logo = logo.crop(bbox)
+                
+#             logo_aspect = logo.width / logo.height
+#             is_wide_logo = logo_aspect > 2
+#             logger.info(f"Logo aspect ratio: {logo_aspect}, is_wide_logo={is_wide_logo}")
+
+#             if is_wide_logo:
+#                 logo_max_height = min(int(height * 0.1), 100)
+#                 logo_height = logo_max_height
+#                 logo_width = int(logo_height * logo_aspect)
+#                 max_allowed_width = min(int(width * 0.5), 600)
+#                 if logo_width > max_allowed_width:
+#                     logo_width = max_allowed_width
+#                     logo_height = int(logo_width / logo_aspect)
+#                 logger.info(f"Scaling wide logo by height: new_size=({logo_width}, {logo_height})")
+#             else:
+#                 logo_max_width = min(int(width * 0.15), 300)
+#                 logo_width = logo_max_width
+#                 logo_height = int(logo_width / logo_aspect)
+#                 logger.info(f"Scaling compact logo by width: new_size=({logo_width}, {logo_height})")
+
+#             if logo_width > (width - right_margin):
+#                 logo_width = width - right_margin
+#                 logo_height = int(logo_width / logo_aspect)
+#                 logger.info(f"Adjusted logo to fit within image: new_size=({logo_width}, {logo_height})")
+
+#             logo = logo.resize((logo_width, logo_height), Image.Resampling.LANCZOS)
+#             logo_position = compute_position(event, logo_width, logo_height, width, height, margin=margin)
+#             opacity_255 = int(event.branding_opacity * 255 / 100)
+#             image = apply_logo_premium(image, logo, logo_position, opacity=opacity_255)
+#             logger.info(f"Logo pasted at position={logo_position}")
+
+#         elif event.branding_text:
+#             text = event.branding_text.strip()
+#             font_size = max(min(int(width * 0.025), 80), 20)
+#             font = load_font(size=font_size, style=event.branding_font)
+
+#             temp = Image.new("RGBA", (1, 1))
+#             bbox = ImageDraw.Draw(temp).textbbox((0, 0), text, font=font)
+#             text_w, text_h = bbox[2] - bbox[0], bbox[3] - bbox[1]
+#             text_position = compute_position(event, text_w, text_h, width, height, margin=margin)
+
+#             text_style = getattr(event, "branding_text_style", "box")
+
+#             if text_style == "plain":
+#                 alpha = int(event.branding_opacity * 255 / 100)
+#                 image = apply_text_plain(image, text, font, text_position, text_color=(255, 255, 255, alpha))
+#             elif text_style == "diagonal":
+#                 alpha = int(event.branding_opacity * 255 / 100)
+#                 image = apply_text_diagonal(image, text, font, opacity=alpha, num_lines=3)
+#             else:
+#                 alpha = int(event.branding_opacity * 255 / 100)
+#                 image = apply_text_premium(image, text, font, text_position, text_color=(255, 255, 255, alpha))
+                
+#         image = image.convert("RGB")
+#         buffer = io.BytesIO()
+        
+#         exif = image.getexif()
+        
+#         exif[0x010E] = f"Event: {event.name}"                          # ImageDescription
+#         exif[0x013B] = event.studio_name or event.photographer.get_full_name()  # Artist
+#         exif[0x8298] = event.photographer.get_full_name() if event.photographer else event.studio_name    # Copyright
+#         exif[0x0131] = f"photoflow.in"          # Software
+#         image.save(buffer, format="JPEG", quality=97, subsampling=0, exif=exif.tobytes())
+#         branded_file = ContentFile(buffer.getvalue())
+
+#         filename = f"{photo_id}_branded.jpg"
+#         photo.branded_image.save(filename, branded_file, save=False)
+#         photo.is_branded = True
+#         photo.save(update_fields=["branded_image", "is_branded"])
+#         logger.info(f"Photo {photo_id} branded and saved successfully")
+#         return f"Photo {photo_id} branded successfully"
+
+#     except Photo.DoesNotExist:
+#         logger.error(f"Photo {photo_id} not found")
+#         return f"Photo {photo_id} not found"
+#     except Exception as e:
+#         logger.error(f"Error branding photo {photo_id}: {str(e)}")
+#         raise self.retry(exc=e)
 
 # e-mail notification for expired subscription and welcome email
 

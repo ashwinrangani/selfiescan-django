@@ -4,6 +4,7 @@
 {% block content %}
 {% include "partials/breadcrumb.html" with page_level=2 %}
 
+
 <section id="event-section" data-event-id="{{ event.event_id }}">
 
   <!-- Page header -->
@@ -58,7 +59,9 @@
           {% include 'sessions.html' %}
         </div>
       </div>
-
+<div class="card bg-base-100 border border-base-300 shadow-sm">
+  {% include 'partials/event_qr_poster.html' %}
+</div>
       <!-- Danger Zone -->
       <div class="card border border-error/30 bg-error/5 shadow-sm">
         <div class="card-body p-6">
@@ -296,13 +299,18 @@
       <span class="icon-[tabler--wand] size-4"></span> Manage Branding
     </a>
   </div>
+  {% include "partials/event_cover_image.html" %}
+
 </div>
+  <!-- Event QR Poster -->
+
 
     <!-- Back to dashboard -->
+     <div>
     <a href="{% url 'photographer' %}" class="btn btn-ghost w-full">
       <span class="icon-[tabler--arrow-left] size-4"></span> Back to Dashboard
     </a>
-
+</div>
   </div>
 
   </div>

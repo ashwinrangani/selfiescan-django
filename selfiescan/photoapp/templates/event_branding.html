@@ -158,6 +158,20 @@
                 <input type="file" name="branding_image" id="brandingImage" accept="image/*"
                   class="file input w-full">
               </div>
+              <!-- Logo Size -->
+<div class="form-control">
+  <label class="label pt-0">
+    <span class="label-text text-sm text-base-content/60">Logo Size</span>
+    <span class="text-sm font-semibold text-primary" id="logoSizeVal">
+      {{ event.branding_logo_scale|default:100 }}%
+    </span>
+  </label>
+  <input type="range" name="branding_logo_scale" id="logoSizeSlider"
+    min="50" max="150" step="1"
+    value="{{ event.branding_logo_scale|default:100 }}"
+    class="range range-sm range-primary">
+  <p class="text-xs text-base-content/40">Adjust the logo size from 50% to 150%.</p>
+</div>
             </div>
 
             <!-- ── Text section ── -->
@@ -212,10 +226,23 @@
                 </div>
                 <input type="hidden" name="branding_text_style" id="brandingStyleInput" value="{{ event.branding_text_style|default:'box' }}">
               </div>
-
+ <!-- Text Size -->
+          <div class="form-control">
+            <label class="label pt-0">
+              <span class="label-text text-sm text-base-content/60">Text Size</span>
+              <span class="text-sm font-semibold text-primary" id="textSizeVal">
+                {{ event.branding_text_scale|default:100 }}%
+              </span>
+            </label>
+            <input type="range" name="branding_text_scale" id="textSizeSlider"
+              min="50" max="150" step="1"
+              value="{{ event.branding_text_scale|default:100 }}"
+              class="range range-sm range-primary">
+            <p class="text-xs text-base-content/40">Adjust the text size from 50% to 150%.</p>
+          </div>
             </div>
-            <!-- ── END text section ── -->
-
+                      <!-- ── END text section ── -->
+         
             <!-- Opacity -->
             <div class="form-control">
               <label class="label pt-0">

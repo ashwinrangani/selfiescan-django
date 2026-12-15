@@ -7,14 +7,18 @@ Find your photos from {{ event.name }}. Upload a selfie and let PhotoFlow's AI f
 {% endblock %}
 
 {% block og_title %}
-Find Your Photos – {{ event.name }} | PhotoFlow
+Find Your Photos – {{ event.name }} | {{ event.studio_name|default:"PhotoFlow" }}
 {% endblock %}
+
+{% block og_url %}{{ request.build_absolute_uri }}{% endblock %}
+
 
 {% block og_description %}
 Looking for your photos from {{ event.name }}? Upload a selfie and discover your event photographs using AI face recognition.
 {% endblock %}
 
 {% block og_type %}website{% endblock %}
+{% block og_image %}{% if event.cover_image %}{{ event.cover_image.url }}{% else %}{{ block.super }}{% endif %}{% endblock %}
 
 {% block content %}
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,600;1,300;1,400&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">

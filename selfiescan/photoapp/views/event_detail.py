@@ -5,7 +5,7 @@ from django.urls import reverse
 from ..models import Event, Photo, Subscription,EventShare
 from django.contrib import messages
 from django.core.paginator import Paginator,PageNotAnInteger, EmptyPage
-from django.http import JsonResponse, HttpResponse
+from django.http import JsonResponse, HttpResponse, request
 from django.template.loader import render_to_string
 from django.utils import timezone
 from ..tasks import branded_photo
@@ -187,13 +187,23 @@ def create_branding(request, event_id):
             branding_type = request.POST.get("branding_type", "").strip()
             branding_text = request.POST.get("branding_text", "").strip()
             branding_image = request.FILES.get("branding_image")
-
+            
             # ── Save all new branding settings ──────────────────
             new_font = request.POST.get("branding_font", "modern")
             new_position = request.POST.get("branding_position", "bottom_right")
             new_text_style = request.POST.get("branding_text_style", "box")
-            new_opacity = int(request.POST.get("branding_opacity", 78))
-            
+            try:
+                new_opacity = int(request.POST.get("branding_opacity", 78))
+                new_logo_scale = int(request.POST.get("branding_logo_scale", 100))
+                new_text_scale = int(request.POST.get("branding_text_scale", 100))
+            except (TypeError, ValueError):
+                return JsonResponse({
+                    "success": False,
+                    "error": "Invalid branding settings"
+                }, status=400)
+
+            new_logo_scale = max(50, min(150, new_logo_scale))
+            new_text_scale = max(50, min(150, new_text_scale))
             # if branding settings have changed or branding is being disabled
             branding_changed = (
             (branding_enabled and (
@@ -204,7 +214,9 @@ def create_branding(request, event_id):
                 event.branding_font != new_font or
                 event.branding_position != new_position or
                 event.branding_text_style != new_text_style or
-                event.branding_opacity != new_opacity
+                event.branding_opacity != new_opacity or
+                (branding_type == "logo" and event.branding_logo_scale != new_logo_scale) or
+                (branding_type == "text" and event.branding_text_scale != new_text_scale)
             )) or
             (event.branding_enabled and not branding_enabled)
         )
@@ -244,6 +256,8 @@ def create_branding(request, event_id):
             event.branding_position = new_position
             event.branding_text_style = new_text_style
             event.branding_opacity = new_opacity
+            event.branding_logo_scale = new_logo_scale
+            event.branding_text_scale = new_text_scale
             event.save()
 
             return JsonResponse({

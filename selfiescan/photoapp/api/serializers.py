@@ -9,7 +9,7 @@ from ..models import Event, Photo, SubEvent
 
 class EventSerializer(serializers.ModelSerializer):
     photo_count = serializers.SerializerMethodField()
-
+    
     class Meta:
         model = Event
         fields = [
@@ -21,6 +21,7 @@ class EventSerializer(serializers.ModelSerializer):
             "is_downloadable",
             "is_public_gallery_enabled",
             "photo_count",
+           
         ]
 
     def get_photo_count(self, obj):
@@ -38,7 +39,7 @@ class EventCreateSerializer(serializers.ModelSerializer):
 class EventDetailSerializer(serializers.ModelSerializer):
     photo_count = serializers.SerializerMethodField()
     public_url = serializers.SerializerMethodField()
-
+    cover_image = serializers.ImageField(read_only=True)
     class Meta:
         model = Event
         fields = [
@@ -55,6 +56,7 @@ class EventDetailSerializer(serializers.ModelSerializer):
             "studio_name",
             "photo_count",
             "public_url",
+            "cover_image",
         ]
 
     def get_photo_count(self, obj):
@@ -147,3 +149,54 @@ class SubEventSerializer(serializers.ModelSerializer):
 
     def get_photo_count(self, obj):
         return obj.photos.count()
+
+
+class AuthMeUpdateSerializer(serializers.Serializer):
+    first_name = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=150,
+    )
+    last_name = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=150,
+    )
+
+    def validate(self, attrs):
+        if not attrs:
+            raise serializers.ValidationError(
+                "Provide at least one field to update."
+            )
+
+        return attrs
+
+class ProfileImageUploadSerializer(serializers.Serializer):
+    image = serializers.ImageField()
+
+    def validate_image(self, image):
+        max_size = 5 * 1024 * 1024  # 5 MB
+
+        if image.size > max_size:
+            raise serializers.ValidationError(
+                "Image size cannot exceed 5 MB."
+            )
+
+        return image
+
+class EventCoverImageSerializer(serializers.Serializer):
+    image = serializers.ImageField()
+    type = serializers.ChoiceField(
+        choices=["desktop", "mobile"],
+        default="desktop",
+    )
+
+    def validate_image(self, image):
+        max_size = 5 * 1024 * 1024  # 5 MB
+
+        if image.size > max_size:
+            raise serializers.ValidationError(
+                "Cover image cannot exceed 5 MB."
+            )
+
+        return image

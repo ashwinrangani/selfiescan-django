@@ -2,14 +2,22 @@ from rest_framework.response import Response
 from rest_framework.decorators import api_view
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated
-from ..models import Event, Photo, SubEvent
-from .serializers import EventCreateSerializer, EventDetailSerializer, EventSerializer, EventUpdateSerializer, PhotoSerializer, SubEventSerializer
+from ..models import Event, Photo, SubEvent, Profile
+from .serializers import (EventCreateSerializer, EventDetailSerializer, 
+                          EventSerializer, EventUpdateSerializer, 
+                          PhotoSerializer, SubEventSerializer, 
+                          AuthMeUpdateSerializer,EventCoverImageSerializer)
+from .serializers import ProfileImageUploadSerializer
+from rest_framework.parsers import MultiPartParser, FormParser
+from rest_framework import status
 from django.shortcuts import get_object_or_404
 from .pagination import PhotoPagination
 from allauth.headless.contrib.rest_framework.authentication import (
     XSessionTokenAuthentication,
 )
-
+from rest_framework.authentication import SessionAuthentication
+from django.db import transaction
+from ..models import Photo, Subscription
 
 @api_view(["GET"])
 def api_test(request):
@@ -23,11 +31,71 @@ class AuthMeAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        user = request.user
+
+        profile = getattr(user, 'profile', None)
+
+        profile_img_url = None
+
+        if profile and profile.profile_img:
+            profile_img_url = request.build_absolute_uri(
+                profile.profile_img.url
+            )
+
+        display_name = f"{user.first_name} {user.last_name}".strip()
+
+        # Fall back to username if no first/last name is available.
+        if not display_name:
+            display_name = user.username
+
         return Response({
-            "id": request.user.id,
-            "username": request.user.username,
-            "email": request.user.email,
+            "id": user.id,
+            "username": user.username,
+            "email": user.email,
+            "display_name": display_name,
+            "first_name": user.first_name,
+            "last_name": user.last_name,
+            "profile_img": profile_img_url,
         })
+    def patch(self, request):
+        
+        serializer = AuthMeUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        user = request.user
+
+        for field, value in serializer.validated_data.items():
+            setattr(user, field, value.strip())
+
+        user.save(
+            update_fields=list(serializer.validated_data.keys())
+        )
+
+        # Return the same complete user data as GET.
+        return self.get(request)
+
+class ProfileImageUploadAPIView(APIView):
+    authentication_classes = [XSessionTokenAuthentication]
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request):
+        serializer = ProfileImageUploadSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        profile, created = Profile.objects.get_or_create(
+            user=request.user
+        )
+
+        profile.profile_img = serializer.validated_data['image']
+        profile.save(update_fields=['profile_img'])
+
+        return Response({
+            "message": "Profile image updated successfully.",
+            "profile_img": request.build_absolute_uri(
+                profile.profile_img.url
+            ),
+        }, status=status.HTTP_200_OK)        
 
 class EventsAPIView(APIView):
     authentication_classes = [XSessionTokenAuthentication]
@@ -152,23 +220,11 @@ class EventDetailAPIView(APIView):
 
         photos = Photo.objects.filter(event=event)
 
-        for photo in photos:
-            if photo.image:
-                photo.image.delete(save=False)
-
-            if photo.thumb_image:
-                photo.thumb_image.delete(save=False)
-
-            if photo.medium_image:
-                photo.medium_image.delete(save=False)
-
-            if photo.large_image:
-                photo.large_image.delete(save=False)
-
-            if photo.branded_image:
-                photo.branded_image.delete(save=False)
-
-            photo.delete()
+        # Delete associated photos and restore FREE quota.
+        deleted_count = delete_photos_and_restore_quota(
+            Photo.objects.filter(event=event),
+            request.user
+        )
 
         if event.qr_code:
             event.qr_code.delete(save=False)
@@ -180,6 +236,61 @@ class EventDetailAPIView(APIView):
 
         return Response(status=204)
 
+
+
+
+def delete_photos_and_restore_quota(photos_queryset, photographer):
+    """
+    Delete photos and restore the photographer's FREE upload allowance.
+    """
+
+    with transaction.atomic():
+
+        # Lock the subscription to prevent conflicts with concurrent uploads.
+        subscription = (
+            Subscription.objects.select_for_update()
+            .filter(photographer=photographer)
+            .first()
+        )
+
+        # Get the actual photos being deleted.
+        photos = list(photos_queryset)
+
+        if not photos:
+            return 0
+
+        photo_ids = [photo.id for photo in photos]
+        deleted_count = len(photo_ids)
+
+        # Delete all associated storage files.
+        for photo in photos:
+            for field_name in (
+                "image",
+                "thumb_image",
+                "medium_image",
+                "large_image",
+                "branded_image",
+            ):
+                file_field = getattr(photo, field_name)
+
+                if file_field:
+                    file_field.delete(save=False)
+
+        # Delete database records.
+        Photo.objects.filter(id__in=photo_ids).delete()
+
+        # Restore the free upload allowance.
+        if subscription and subscription.subscription_type == "FREE":
+            subscription.photo_count = max(
+                0,
+                subscription.photo_count - deleted_count
+            )
+
+            subscription.save(update_fields=["photo_count"])
+
+        return deleted_count
+
+    
 class EventPhotosAPIView(APIView):
     authentication_classes = [XSessionTokenAuthentication]
     permission_classes = [IsAuthenticated]
@@ -259,25 +370,14 @@ class EventPhotosAPIView(APIView):
                 status=400,
             )
 
-        for photo in photos:
-            if photo.image:
-                photo.image.delete(save=False)
-
-            if photo.thumb_image:
-                photo.thumb_image.delete(save=False)
-
-            if photo.medium_image:
-                photo.medium_image.delete(save=False)
-
-            if photo.large_image:
-                photo.large_image.delete(save=False)
-
-            if photo.branded_image:
-                photo.branded_image.delete(save=False)
-
-        photos.delete()
+        deleted_count = delete_photos_and_restore_quota(
+            photos,
+            request.user
+        )
 
         return Response(status=204)
+        
+
 
 class EventPhotoDetailAPIView(APIView):
     authentication_classes = [XSessionTokenAuthentication]
@@ -296,22 +396,13 @@ class EventPhotoDetailAPIView(APIView):
             event=event,
         )
 
-        if photo.image:
-            photo.image.delete(save=False)
-
-        if photo.thumb_image:
-            photo.thumb_image.delete(save=False)
-
-        if photo.medium_image:
-            photo.medium_image.delete(save=False)
-
-        if photo.large_image:
-            photo.large_image.delete(save=False)
-
-        if photo.branded_image:
-            photo.branded_image.delete(save=False)
-
-        photo.delete()
+        deleted_count = delete_photos_and_restore_quota(
+            Photo.objects.filter(
+                id=photo.id,
+                event=event
+            ),
+            request.user
+        )
 
         return Response(status=204)
 
@@ -411,3 +502,141 @@ class EventSubEventDetailAPIView(APIView):
         subevent.delete()
 
         return Response(status=204)
+
+from PIL import Image
+from io import BytesIO
+from django.core.files.base import ContentFile
+
+MAX_DIMENSION = 2000
+
+def process_cover_image(uploaded_image):
+    with Image.open(uploaded_image) as img:
+
+        # Preserve transparency with a white background
+        if img.mode in ("RGBA", "LA") or "transparency" in img.info:
+            img = img.convert("RGBA")
+            background = Image.new("RGB", img.size, "white")
+            background.paste(img, mask=img.getchannel("A"))
+            img = background
+        else:
+            img = img.convert("RGB")
+
+        # Resize only if either dimension exceeds 2000px
+        if max(img.size) > MAX_DIMENSION:
+            img.thumbnail(
+                (MAX_DIMENSION, MAX_DIMENSION),
+                Image.Resampling.LANCZOS
+            )
+
+        output = BytesIO()
+
+        img.save(
+            output,
+            format="JPEG",
+            quality=82,
+            optimize=True,
+            progressive=True,
+        )
+
+        output.seek(0)
+
+        return ContentFile(output.read(), name="cover.jpg")
+    
+
+class EventCoverImageAPIView(APIView):
+    authentication_classes = [
+        XSessionTokenAuthentication,
+        SessionAuthentication,
+    ]
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request, event_id):
+        event = get_object_or_404(
+            Event,
+            event_id=event_id,
+            photographer=request.user,
+        )
+
+        serializer = EventCoverImageSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        image_type = serializer.validated_data["type"]
+
+        # Select the appropriate model field
+        field_name = (
+            "mobile_cover_image"
+            if image_type == "mobile"
+            else "cover_image"
+        )
+
+        old_image = getattr(event, field_name)
+        old_image_name = old_image.name if old_image else None
+
+        processed_image = process_cover_image(
+            serializer.validated_data["image"]
+        )
+
+        new_image_name = None
+        image_field = getattr(event, field_name)
+
+        try:
+            image_field.save(
+                f"{event.name}_{image_type}_cover.jpg",
+                processed_image,
+                save=False,
+            )
+
+            new_image_name = image_field.name
+
+            event.save(update_fields=[field_name])
+
+        except Exception:
+            if new_image_name:
+                image_field.storage.delete(new_image_name)
+            raise
+
+        # Delete previous S3 image after successful replacement
+        if old_image_name and old_image_name != new_image_name:
+            image_field.storage.delete(old_image_name)
+
+        return Response({
+            "message": f"{image_type.capitalize()} cover image updated successfully.",
+            "type": image_type,
+            "cover_image": request.build_absolute_uri(
+                image_field.url
+            ),
+        }, status=status.HTTP_200_OK)
+
+    def delete(self, request, event_id):
+        event = get_object_or_404(
+            Event,
+            event_id=event_id,
+            photographer=request.user,
+        )
+
+        image_type = request.query_params.get("type", "desktop")
+
+        if image_type not in ["desktop", "mobile"]:
+            return Response(
+                {"detail": "Invalid cover image type."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        field_name = (
+            "mobile_cover_image"
+            if image_type == "mobile"
+            else "cover_image"
+        )
+
+        image_field = getattr(event, field_name)
+
+        if image_field:
+            old_image_name = image_field.name
+
+            setattr(event, field_name, None)
+            event.save(update_fields=[field_name])
+
+            image_field.storage.delete(old_image_name)
+
+        return Response(status=status.HTTP_204_NO_CONTENT)

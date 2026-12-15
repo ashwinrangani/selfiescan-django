@@ -14,7 +14,15 @@ def public_gallery(request, event_id, token):
     base_qs = (
         Photo.objects
         .filter(event=event)
-        .only("id", "image", "thumb_image", "medium_image", "large_image", "event")
+        .only(
+    "id",
+    "image",
+    "thumb_image",
+    "medium_image",
+    "large_image",
+    "branded_image",
+    "event"
+)
         .order_by("image")
     )
     # Filter by session if provided
@@ -33,7 +41,13 @@ def public_gallery(request, event_id, token):
                     "id": p.id,
                     "thumb": p.thumb_image.url if p.thumb_image else p.image.url,
                     "medium": p.medium_image.url if p.medium_image else p.image.url,
-                    "large": generate_presigned_download(p.large_image if p.large_image else p.image),
+                    "large": (
+    generate_presigned_download(p.branded_image)
+    if p.branded_image and event.is_public_gallery_downloadable
+    else generate_presigned_download(p.large_image if p.large_image else p.image)
+    if event.is_public_gallery_downloadable
+    else None
+),
                 }
                 for p in photos
             ],
@@ -48,7 +62,11 @@ def public_gallery(request, event_id, token):
     photo_data = [
         {
             "obj": p,
-            "download_url": generate_presigned_download(p.large_image if p.large_image else p.image)
+            "download_url": generate_presigned_download(
+    p.branded_image if p.branded_image
+    else p.large_image if p.large_image
+    else p.image
+)
             if event.is_public_gallery_downloadable else None
         }
         for p in photos

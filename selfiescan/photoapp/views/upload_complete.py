@@ -84,6 +84,7 @@ def upload_complete(request, event_id):
             region_name=settings.AWS_S3_REGION_NAME,
         )
 
+
         s3.head_object(
             Bucket=settings.AWS_STORAGE_BUCKET_NAME,
             Key=file_key,
@@ -146,14 +147,15 @@ def upload_complete(request, event_id):
                 .first()
             )
 
-            if sub is None:
-                return Response(
-                    {
-                        "error": "No subscription found",
-                        "redirect": "/billing/",
-                    },
-                    status=status.HTTP_403_FORBIDDEN,
+            sub, created = (
+                Subscription.objects.select_for_update().get_or_create(
+                    photographer=request.user,
+                    defaults={
+                        'subscription_type': 'FREE',
+                        'photo_count': 0,
+                    }
                 )
+            )
 
             # Check again after acquiring the subscription lock.
             # This helps prevent duplicate registration from concurrent retries.

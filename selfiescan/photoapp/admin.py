@@ -10,11 +10,23 @@ from django.shortcuts import redirect, render
 from django.template.loader import render_to_string
 from django.urls import path
 from django.utils.html import strip_tags
-
+import uuid
+import boto3
+from botocore.exceptions import ClientError
+from django.http import HttpResponseForbidden
 from .models import Event, Payment, Photo, Subscription
 from .tasks import process_event_photos
 from .utils.photo_processing_monitor import get_unprocessed_photo_groups
+import logging
 
+logger = logging.getLogger(__name__)
+
+rekognition = boto3.client(
+    "rekognition",
+    region_name="ap-south-1",
+    aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
+    aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY,
+)
 
 def send_bulk_email(subject, message, recipients, from_email=None):
     valid_recipients = []
@@ -109,11 +121,187 @@ class BulkEmailForm(forms.Form):
 
 
 
+
 @admin.register(Event)
 class EventAdmin(admin.ModelAdmin):
-    list_display = ("name", "photographer", "date", "event_id", "branding_enabled")
+    list_display = (
+        "name",
+        "photographer",
+        "date",
+        "event_id",
+        "branding_enabled",
+    )
     list_filter = ("photographer", "date")
     search_fields = ("name", "photographer__username")
+    change_list_template = "admin/photoapp/event/change_list.html"
+
+    def get_urls(self):
+        urls = super().get_urls()
+
+        custom_urls = [
+            path(
+                "rekognition-cleanup/",
+                self.admin_site.admin_view(
+                    self.rekognition_cleanup_view
+                ),
+                name="photoapp_event_rekognition_cleanup",
+            ),
+        ]
+
+        return custom_urls + urls
+
+    def rekognition_cleanup_view(self, request):
+        if not request.user.is_superuser:
+            return HttpResponseForbidden(
+                "Only superusers can access Rekognition cleanup."
+            )
+
+        collections = []
+        errors = []
+
+        # Fetch all PhotoFlow Rekognition collections.
+        try:
+            paginator = rekognition.get_paginator("list_collections")
+
+            for page in paginator.paginate():
+                for collection_id in page.get("CollectionIds", []):
+                    if not collection_id.startswith("event_"):
+                        continue
+
+                    event_uuid = collection_id[len("event_"):]
+
+                    try:
+                        uuid.UUID(event_uuid)
+                    except ValueError:
+                        continue
+
+                    collections.append(collection_id)
+
+        except Exception as exc:
+            messages.error(
+                request,
+                f"Could not retrieve Rekognition collections: {exc}",
+            )
+
+        # Match AWS collections with Django events.
+        event_ids = {
+            str(event.event_id): event
+            for event in Event.objects.all()
+        }
+
+        rows = []
+
+        for collection_id in collections:
+            event_id = collection_id[len("event_"):]
+            event = event_ids.get(event_id)
+
+            face_count = None
+
+            try:
+                details = rekognition.describe_collection(
+                    CollectionId=collection_id
+                )
+                face_count = details.get("FaceCount", 0)
+
+            except ClientError as exc:
+                errors.append(
+                    f"{collection_id}: {exc.response['Error']['Message']}"
+                )
+
+            rows.append({
+                "collection_id": collection_id,
+                "event": event,
+                "event_name": event.name if event else "Deleted event",
+                "event_date": event.date if event else None,
+                "face_count": face_count,
+                "is_orphan": event is None,
+            })
+
+        # Delete selected collections.
+        if request.method == "POST":
+            selected = request.POST.getlist("collection_ids")
+
+            if not request.POST.get("confirm_delete"):
+                messages.error(
+                    request,
+                    "Please confirm the deletion first.",
+                )
+
+            elif not selected:
+                messages.warning(
+                    request,
+                    "No collections selected.",
+                )
+
+            else:
+                # Validate selections against the freshly retrieved AWS list.
+                valid_collections = set(collections)
+                deleted_count = 0
+                failed_count = 0
+
+                for collection_id in selected:
+                    if collection_id not in valid_collections:
+                        failed_count += 1
+                        continue
+
+                    try:
+                        rekognition.delete_collection(
+                            CollectionId=collection_id
+                        )
+
+                        deleted_count += 1
+
+                        logger.info(
+                            "Admin %s deleted Rekognition collection %s",
+                            request.user.username,
+                            collection_id,
+                        )
+
+                    except Exception as exc:
+                        failed_count += 1
+
+                        logger.exception(
+                            "Failed to delete Rekognition collection %s",
+                            collection_id,
+                        )
+
+                if deleted_count:
+                    messages.success(
+                        request,
+                        f"Successfully deleted {deleted_count} collection(s).",
+                    )
+
+                if failed_count:
+                    messages.error(
+                        request,
+                        f"{failed_count} collection(s) could not be deleted.",
+                    )
+
+                return redirect(
+                    "admin:photoapp_event_rekognition_cleanup"
+                )
+
+        context = self.admin_site.each_context(request)
+
+        context.update({
+            "title": "Rekognition Face Data Cleanup",
+            "opts": self.model._meta,
+            "rows": rows,
+            "orphan_count": sum(r["is_orphan"] for r in rows),
+            "existing_count": sum(not r["is_orphan"] for r in rows),
+            "total_faces": sum(
+                r["face_count"] or 0
+                for r in rows
+            ),
+            "errors": errors,
+        })
+
+        return render(
+            request,
+            "admin/photoapp/rekognition_cleanup.html",
+            context,
+        )
+
 
 
 @admin.register(Subscription)

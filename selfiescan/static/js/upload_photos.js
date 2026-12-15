@@ -287,6 +287,15 @@ document.addEventListener("DOMContentLoaded", () => {
             icon.innerHTML = `<span class="icon-[tabler--photo] size-3.5"></span>`;
             status.textContent = "Retrying...";
             item.retries = 0;
+            uploadQuality =
+                document.querySelector('input[name="compression"]:checked')
+                    ?.value || "medium";
+
+            uploadCompressionEnabled = toggle.checked;
+
+            isUploading = true;
+            document.getElementById("submitBtn").disabled = true;
+            progressBarContainer.classList.remove("hidden");
             uploadQueue.push(item);
             startUploadQueue();
         };
@@ -316,10 +325,6 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     // compress images
-    const MAX_COMPRESSION = 3;
-
-    let compressionQueue = [];
-    let activeCompressions = 0;
 
     const toggle = document.getElementById("compress-toggle");
     const options = document.getElementById("compression-options");
@@ -347,60 +352,6 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     }
 
-    function getCompressionOptions() {
-        const selected = document.querySelector(
-            'input[name="compression"]:checked',
-        )?.value;
-
-        switch (selected) {
-            case "low":
-                return {
-                    maxSizeMB: 4,
-                    maxWidthOrHeight: 3500,
-                    initialQuality: 1,
-                };
-            case "high":
-                return {
-                    maxSizeMB: 0.6,
-                    maxWidthOrHeight: 1600,
-                    initialQuality: 0.7,
-                };
-            default: // medium
-                return {
-                    maxSizeMB: 1,
-                    maxWidthOrHeight: 2000,
-                    initialQuality: 0.8,
-                };
-        }
-    }
-    async function compressImage(file) {
-        const isEnabled = document.getElementById("compress-toggle").checked;
-
-        // Skip compression if disabled
-        if (!isEnabled) return file;
-        const ext = file.name.split(".").pop().toLowerCase();
-        if (["psd", "avif"].includes(ext)) return file;
-        //  Skip small files (important)
-        if (file.size < 1.5 * 1024 * 1024) return file;
-
-        const baseOptions = getCompressionOptions();
-
-        const options = {
-            ...baseOptions,
-            useWebWorker: true,
-            preserveExif: true,
-        };
-
-        try {
-            const compressedBlob = await imageCompression(file, options);
-
-            return new File([compressedBlob], file.name, { type: file.type });
-        } catch (err) {
-            console.error("Compression failed:", err);
-            return file;
-        }
-    }
-
     const queuedFileKeys = new Set();
 
     function getFileKey(file) {
@@ -425,79 +376,102 @@ document.addEventListener("DOMContentLoaded", () => {
             // create UI instantly
             const item = {
                 id: crypto.randomUUID(),
-                file: file,
+                file: file, // Keep original file
+                originalFile: file, // Preserve original for future compression
+                uploadFile: null, // Compressed file will be stored here
+                processedQuality: null,
+                processedCompressionEnabled: null,
                 status: "pending",
                 retries: 0,
             };
 
             createUploadCard(item);
-            item.ui.status.textContent = "Queued for compression...";
+            item.ui.status.textContent = "Ready to upload";
 
-            // push to compression queue
-            compressionQueue.push(item);
+            // Add directly to upload queue
+            uploadQueue.push(item);
+            initialTotal++;
+            totalFiles = initialTotal;
+
+            selectedPhotos.textContent = "Photos Selected: " + totalFiles;
         }
+        // Update global progress immediately after adding photos
+        const percent =
+            totalFiles > 0 ? Math.round((uploadedFiles / totalFiles) * 100) : 0;
+
+        const remaining = totalFiles - uploadedFiles;
+
+        progressBar.style.width = percent + "%";
+        progressBar.textContent = percent + "%";
+
+        selectedPhotos.textContent = `Uploaded ${uploadedFiles} / ${totalFiles} • Remaining ${remaining}`;
+
         if (rejectedCount > 0) {
             notyf.error(
                 `${rejectedCount} file${rejectedCount > 1 ? "s" : ""} skipped — unsupported format.`,
             );
         }
-        startCompressionQueue();
     }
-    function startCompressionQueue() {
-        while (
-            activeCompressions < MAX_COMPRESSION &&
-            compressionQueue.length
-        ) {
-            const item = compressionQueue.shift();
-            activeCompressions++;
 
-            compressAndQueue(item);
-        }
+    function getCompressionOptions(quality, file) {
+        const settings = {
+            low: {
+                ratio: 0.75,
+                initialQuality: 0.96,
+                maxWidthOrHeight: 6500,
+            },
+            medium: {
+                ratio: 0.5,
+                initialQuality: 0.95,
+                maxWidthOrHeight: 4500,
+            },
+            high: {
+                ratio: 0.3,
+                initialQuality: 0.9,
+                maxWidthOrHeight: 3500,
+            },
+        };
+
+        const selected = settings[quality] || settings.medium;
+
+        // Target file size based on the original file size
+        const targetSizeMB = (file.size / (1024 * 1024)) * selected.ratio;
+
+        return {
+            maxSizeMB: targetSizeMB,
+            maxWidthOrHeight: selected.maxWidthOrHeight,
+            initialQuality: selected.initialQuality,
+            useWebWorker: true,
+            preserveExif: true,
+        };
     }
-    async function compressAndQueue(item) {
-        item.ui.status.textContent = "Compressing...";
+
+    async function compressImage(file, quality, compressionEnabled) {
+        if (!compressionEnabled) return file;
+
+        const ext = file.name.split(".").pop().toLowerCase();
+
+        if (["psd", "avif"].includes(ext)) return file;
+
+        const options = getCompressionOptions(quality, file);
 
         try {
-            const ext = item.file.name.split(".").pop().toLowerCase();
+            const compressedBlob = await imageCompression(file, options);
 
-            if (["heic", "heif"].includes(ext)) {
-                item.ui.status.textContent = "Converting...";
-                item.file = await convertHeicToJpeg(item.file);
-            }
-
-            const processedFile = await compressImage(item.file);
-
-            item.file = processedFile;
-
-            // update UI
-            item.ui.status.textContent = "Ready";
-            item.ui.card.querySelector(".item-size").textContent =
-                (processedFile.size / (1024 * 1024)).toFixed(1) + " MB";
-
-            //  move to upload queue ONLY (do not start upload)
-            uploadQueue.push(item);
-
-            //  update counters
-            initialTotal++;
-            totalFiles = initialTotal;
-
-            selectedPhotos.textContent = "Photos Selected: " + totalFiles;
+            return new File([compressedBlob], file.name, {
+                type: compressedBlob.type || file.type,
+                lastModified: file.lastModified,
+            });
         } catch (err) {
-            console.error(err);
-
-            failedUploads++;
-            item.ui.status.textContent = "Compression failed";
-            item.ui.card.classList.add("item-failed");
+            console.error("Compression failed:", err);
+            throw err;
         }
-
-        activeCompressions--;
-
-        // continue compression queue
-        startCompressionQueue();
     }
 
     /* ---------------- Submit ---------------- */
     let isUploading = false;
+    let uploadQuality = "medium";
+    let uploadCompressionEnabled = true;
 
     uploadForm.addEventListener("submit", (e) => {
         e.preventDefault();
@@ -526,9 +500,17 @@ document.addEventListener("DOMContentLoaded", () => {
             return;
         }
 
+        // Capture settings when upload starts
+        uploadQuality =
+            document.querySelector('input[name="compression"]:checked')
+                ?.value || "medium";
+
+        uploadCompressionEnabled = toggle.checked;
+
         isUploading = true;
         document.getElementById("submitBtn").disabled = true;
         progressBarContainer.classList.remove("hidden");
+
         startUploadQueue();
     });
 
@@ -570,15 +552,68 @@ document.addEventListener("DOMContentLoaded", () => {
             "[name=csrfmiddlewaretoken]",
         ).value;
 
-        const sessionSelect = document.getElementById("session-select");
-        const sessionId =
-            sessionSelect && sessionSelect.value ? sessionSelect.value : null;
-
-        // Normalize MIME type (CRITICAL FIX)
-        const fileType = item.file.type || guessMimeType(item.file.name);
-        const fileName = item.file.name;
-
         try {
+            /* ---------------- STEP 0: Prepare photo ---------------- */
+
+            if (
+                !item.uploadFile ||
+                item.processedQuality !== uploadQuality ||
+                item.processedCompressionEnabled !== uploadCompressionEnabled
+            ) {
+                item.ui.status.textContent = "Preparing photo...";
+
+                let fileToUpload = item.originalFile;
+
+                const ext = fileToUpload.name.split(".").pop().toLowerCase();
+
+                // Convert HEIC if required
+                if (["heic", "heif"].includes(ext)) {
+                    item.ui.status.textContent = "Converting...";
+                    fileToUpload = await convertHeicToJpeg(fileToUpload);
+                }
+
+                // Apply selected compression
+                item.ui.status.textContent = "Compressing...";
+
+                try {
+                    item.uploadFile = await compressImage(
+                        fileToUpload,
+                        uploadQuality,
+                        uploadCompressionEnabled,
+                    );
+                } catch (compressionError) {
+                    console.error(
+                        "Compression failed. Using original file:",
+                        compressionError,
+                    );
+
+                    // Fall back to the original, uncompressed file
+                    item.uploadFile = fileToUpload;
+
+                    item.ui.status.textContent =
+                        "Compression skipped · using original";
+                }
+
+                item.processedQuality = uploadQuality;
+                item.processedCompressionEnabled = uploadCompressionEnabled;
+
+                // Update displayed file size
+                item.ui.card.querySelector(".item-size").textContent =
+                    (item.uploadFile.size / (1024 * 1024)).toFixed(1) + " MB";
+            }
+
+            const sessionSelect = document.getElementById("session-select");
+            const sessionId =
+                sessionSelect && sessionSelect.value
+                    ? sessionSelect.value
+                    : null;
+
+            // Normalize MIME type
+            const fileType =
+                item.uploadFile.type || guessMimeType(item.uploadFile.name);
+
+            const fileName = item.uploadFile.name;
+
             /* ---------------- STEP 1: Get presigned URL ---------------- */
             const presignedRes = await fetch(
                 `${uploadForm.dataset.presignedUrl}?file_name=${encodeURIComponent(fileName)}&file_type=${encodeURIComponent(fileType)}`,
@@ -627,7 +662,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
                 // MUST match presigned ContentType exactly
                 xhr.setRequestHeader("Content-Type", fileType);
-                xhr.send(item.file);
+                xhr.send(item.uploadFile);
             });
 
             /* ---------------- STEP 3: Notify Django ---------------- */

@@ -6,7 +6,7 @@ Explore the photo gallery of {{ event.name }}. View memorable moments captured b
 {% endblock %}
 
 {% block og_title %}
-{{ event.name }} – Event Photo Gallery | PhotoFlow
+{{ event.name }} – Event Photo Gallery | {{ studio_name|default:"PhotoFlow" }}
 {% endblock %}
 
 {% block og_description %}
@@ -14,44 +14,75 @@ Explore the photographs from {{ event.name }}. View the event gallery and find y
 {% endblock %}
 
 {% block og_type %}website{% endblock %}
+{% block og_image %}{% if event.cover_image %}{{ event.cover_image.url }}{% else %}{{ block.super }}{% endif %}{% endblock %}
 {% block main_padding %}!p-0{% endblock %}
 {% block content %}
 
 <div data-theme="luxury" class="gallery-background">
-  <section class="gallery-section">
 
-    <!-- ── TOPBAR ── -->
-    <header class="gallery-topbar">
+  <!-- ── COVER HERO ── -->
+  <header class="gallery-cover{% if event.cover_image %} has-cover{% endif %}">
+    {% if event.cover_image %}
+    <div class="cover-media" aria-hidden="true">
+    <picture>
+        {% if event.mobile_cover_image %}
+            <source
+                media="(max-width: 767px)"
+                srcset="{{ event.mobile_cover_image.url }}"
+            >
+        {% endif %}
+
+        <img
+            class="cover-img"
+            src="{{ event.cover_image.url }}"
+            alt=""
+            fetchpriority="high"
+            decoding="async"
+        >
+    </picture>
+</div>
+    <noscript><style>.cover-img { opacity: 1; transform: none; aspect-ratio: 16 / 9 ; }</style></noscript>
+    {% endif %}
+    <div class="cover-scrim" aria-hidden="true"></div>
+
+    <div class="cover-topbar">
       <a href="/" class="brand-logo no-underline flex items-center gap-1">
         <div class="brand-icon-wrap">
           <span class="icon-[tabler--camera-search] brand-icon"></span>
-          
         </div>
         <span class="brand-text">Photo<em>Flow</em></span>
       </a>
-    </header>
+    </div>
 
-    <!-- ── HERO TITLE ── -->
-    <div class="gallery-hero">
-      
+    <div class="cover-content">
       {% if studio_name %}
-        <p class="hero-presents"><em>{{ studio_name }}</em>&ensp;presents</p>
+        <p class="hero-presents" style="--i:0"><em>{{ studio_name }}</em>&ensp;presents</p>
       {% endif %}
-      <p class="hero-eyebrow">Photo&nbsp;&nbsp;Gallery</p>
-      <h1 class="hero-title">{{ event.name }}</h1>
-      <div class="hero-ornament">
+      <h1 class="hero-title" style="--i:1">{{ event.name }}</h1>
+      <div class="hero-ornament" style="--i:2" aria-hidden="true">
         <span class="orn-line"></span>
         <span class="orn-diamond">◆</span>
         <span class="orn-line"></span>
       </div>
-      <a href="{% url 'find_photos' event_id=event.event_id %}" title="Click here to find your own photos of this event by providing your photo!" class="find-photos-cta">
-       <span class="icon-[tabler--photo-ai] cta-icon"></span>
+      {% if total_photos or sessions %}
+      <p class="cover-meta" style="--i:3">
+        <span id="cover-count"{% if not total_photos %} hidden{% endif %}>{{ total_photos }} photograph{{ total_photos|pluralize }}</span>
+        {% if sessions %}<span>{{ sessions|length }} session{{ sessions|length|pluralize }}</span>{% endif %}
+      </p>
+      {% endif %}
+      <a href="{% url 'find_photos' event_id=event.event_id %}" style="--i:4" title="Click here to find your own photos of this event by providing your photo!" class="find-photos-cta">
+        <span class="icon-[tabler--photo-ai] cta-icon"></span>
         Find Your Photos
-        
       </a>
     </div>
 
-    <!-- ── SESSION FILTER ── -->
+    {% if event.cover_image %}
+    <a href="#gallery-start" class="scroll-cue" aria-label="Scroll to photos"><span></span></a>
+    {% endif %}
+  </header>
+
+  <!-- ── SESSION FILTER ── -->
+  <nav id="gallery-start" class="session-bar{% if sessions %} session-bar--sticky{% endif %}" aria-label="Photo sessions">
     <div class="session-filter">
       <a href="?"
          data-session=""
@@ -66,15 +97,18 @@ Explore the photographs from {{ event.name }}. View the event gallery and find y
         </a>
       {% endfor %}
     </div>
+  </nav>
+
+  <section class="gallery-section">
 
     <!-- ── LIGHTGALLERY GRID ── -->
     <div id="lightgallery" class="gallery-grid">
       {% for photo in photos %}
       <a
-        href="{% if photo.obj.medium_image %}{{ photo.obj.medium_image.url }}{% else %}{{ photo.obj.image.url %}{% endif %}"
-        {% if photo.download_url %}data-download-url="{{ photo.download_url }}"{% endif %}
-        class="gallery-item group"
-      >
+    href="{% if photo.obj.medium_image %}{{ photo.obj.medium_image.url }}{% else %}{{ photo.obj.image.url }}{% endif %}"
+    {% if photo.download_url %}data-download-url="{{ photo.download_url }}"{% endif %}
+    class="gallery-item group"
+>
         <div class="img-wrap">
           <img
             src="{% if photo.obj.thumb_image %}{{ photo.obj.thumb_image.url }}{% else %}{{ photo.obj.image.url }}{% endif %}"
@@ -96,22 +130,24 @@ Explore the photographs from {{ event.name }}. View the event gallery and find y
     </div>
 
     <!-- ── LOAD MORE ── -->
-    <div class="load-more-section">
-      <button
-        type="button"
-        id="loadMoreBtn"
-        class="load-more-btn btn btn-outline btn-sm"
-        data-total-photos="{{ total_photos }}"
-        data-loaded-photos="{{ photos|length }}"
-        {% if total_photos <= photos|length %}style="display:none"{% endif %}
-      >
-        <span class="lm-text">Load More Photos</span>
-        <span class="lm-bar"></span>
-      </button>
-      <div id="loading-icon" class="mt-4 hidden flex justify-center">
+    <div id="gallery-sentinel" class="py-8 flex flex-col items-center gap-3">
+
+    <span id="loading-icon" class="hidden">
         <span class="loading loading-spinner text-primary loading-xl"></span>
-      </div>
+    </span>
+
+    <div id="gallery-error" class="hidden text-center">
+        <p class="text-sm text-base-content/60 mb-2">
+            Couldn't load more photos.
+        </p>
+
+        <button id="retry-gallery" type="button"
+            class="btn btn-outline btn-sm">
+            Try Again
+        </button>
     </div>
+
+</div>
 
   </section>
 </div>
@@ -164,32 +200,124 @@ Explore the photographs from {{ event.name }}. View the event gallery and find y
 .gallery-section {
   max-width: 1800px;
   margin: 0 auto;
-  padding: 1.25rem 1rem 4rem;
+  padding: 0 1rem 4rem;
 }
-@media (min-width: 768px) { .gallery-section { padding: 1.5rem 2rem 5rem; } }
-@media (min-width: 1280px) { .gallery-section { padding: 1.75rem 3rem 6rem; } }
+@media (min-width: 768px)  { .gallery-section { padding: 0 2rem 5rem; } }
+@media (min-width: 1280px) { .gallery-section { padding: 0 3rem 6rem; } }
 
-/* ── TOPBAR ──────────────────────────────────── */
-.gallery-topbar {
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
+}
+
+/* ── COVER HERO ──────────────────────────────── */
+.gallery-cover {
+  --cover-pad: 1rem;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  padding: 6.5rem var(--cover-pad) 3rem;
+  text-align: center;
+}
+@media (min-width: 768px)  { .gallery-cover { --cover-pad: 2rem; } }
+@media (min-width: 1280px) { .gallery-cover { --cover-pad: 3rem; } }
+
+.gallery-cover.has-cover {
+  min-height: 84vh;
+  min-height: 84svh;
+  padding-bottom: 5.5rem;
+}
+@media (min-width: 1024px) {
+  .gallery-cover.has-cover { min-height: 92vh; min-height: 92svh; }
+}
+
+/* Cover photo — fades up and settles once loaded */
+.cover-media {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  will-change: transform;
+}
+.gallery-cover:not(.has-cover) .cover-media { display: none; }
+
+.cover-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 25%;
+  opacity: 0;
+  transform: scale(1.12);
+  transition:
+    opacity 1.4s ease,
+    transform 3.4s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.cover-img.is-loaded {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* Scrim — keeps the title readable and melts the photo into the page */
+.cover-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: radial-gradient(ellipse 70% 80% at 50% 0%, rgba(200, 167, 107, 0.10) 0%, transparent 70%);
+}
+.has-cover .cover-scrim {
+  background:
+    linear-gradient(to bottom, rgba(7, 10, 15, 0.62) 0%, rgba(7, 10, 15, 0) 24%),
+    linear-gradient(to top, var(--g-bg) 0%, rgba(7, 10, 15, 0.82) 22%, rgba(7, 10, 15, 0.25) 55%, rgba(7, 10, 15, 0.08) 100%),
+    radial-gradient(ellipse 120% 90% at 50% 40%, transparent 55%, rgba(7, 10, 15, 0.55) 100%);
+}
+
+/* Topbar floats over the photo */
+.cover-topbar {
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  z-index: 2;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding-bottom: 1.25rem;
-  border-bottom: 1px solid rgba(200, 167, 107, 0.1);
-  margin-bottom: 0;
+  padding: 1.25rem var(--cover-pad);
 }
 
-/* ── HERO PRESENTS LINE ──────────────────────── */
+/* Title block */
+.cover-content {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.9rem;
+  width: 100%;
+  max-width: 1100px;
+}
+.cover-content > * {
+  animation: coverRise 1s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: calc(0.45s + var(--i, 0) * 0.13s);
+}
+@keyframes coverRise {
+  from { opacity: 0; transform: translateY(22px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes heroFadeIn {
+  from { opacity: 0; transform: translateY(16px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
 .hero-presents {
   font-family: 'Cormorant Garamond', serif;
   font-weight: 400;
-  font-style: normal;
   font-size: clamp(1.15rem, 3vw, 1.55rem);
   letter-spacing: 0.14em;
   color: var(--g-gold);
   margin: 0;
-  opacity: 1;
-  text-shadow: 0 0 28px rgba(200, 167, 107, 0.35);
+  text-shadow: 0 0 28px rgba(200, 167, 107, 0.35), 0 1px 12px rgba(0, 0, 0, 0.6);
 }
 .hero-presents em {
   font-style: italic;
@@ -198,40 +326,16 @@ Explore the photographs from {{ event.name }}. View the event gallery and find y
   font-size: 1.08em;
 }
 
-/* ── HERO TITLE BLOCK ────────────────────────── */
-.gallery-hero {
-  text-align: center;
-  padding: 3rem 1rem 2rem;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.75rem;
-  animation: heroFadeIn 0.9s ease both;
-}
-
-@keyframes heroFadeIn {
-  from { opacity: 0; transform: translateY(16px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-
-.hero-eyebrow {
-  font-family: 'Josefin Sans', sans-serif;
-  font-weight: 400;
-  font-size: 0.85rem;
-  letter-spacing: 0.45em;
-  text-transform: uppercase;
-  color: var(--g-gold);
-  margin: 0;
-}
-
 .hero-title {
   font-family: 'Cormorant Garamond', serif;
-  font-weight: 400;
-  font-size: clamp(2.2rem, 6vw, 4.5rem);
-  line-height: 1.1;
+  font-weight: 300;
+  font-size: clamp(2.8rem, 9vw, 7.5rem);
+  line-height: 1.02;
+  letter-spacing: -0.025em;
   color: var(--g-text);
   margin: 0;
-  letter-spacing: -0.01em;
+  text-wrap: balance;
+  text-shadow: 0 2px 36px rgba(0, 0, 0, 0.5);
 }
 
 .hero-ornament {
@@ -242,7 +346,6 @@ Explore the photographs from {{ event.name }}. View the event gallery and find y
   max-width: 280px;
   margin: 0.25rem 0;
 }
-
 .orn-line {
   flex: 1;
   height: 1px;
@@ -251,7 +354,6 @@ Explore the photographs from {{ event.name }}. View the event gallery and find y
 .orn-line:last-child {
   background: linear-gradient(90deg, var(--g-gold-border), transparent);
 }
-
 .orn-diamond {
   font-size: 0.5rem;
   color: var(--g-gold);
@@ -259,42 +361,137 @@ Explore the photographs from {{ event.name }}. View the event gallery and find y
   opacity: 0.7;
 }
 
+.cover-meta {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  font-family: 'Cormorant Garamond', serif;
+  font-style: italic;
+  font-size: clamp(1.05rem, 2.4vw, 1.3rem);
+  color: rgba(237, 230, 214, 0.78);
+  text-shadow: 0 1px 14px rgba(0, 0, 0, 0.6);
+}
+.cover-meta span:not([hidden]) ~ span:not([hidden])::before {
+  content: '';
+  display: inline-block;
+  width: 1px;
+  height: 0.9em;
+  margin: 0 1.1rem;
+  background: var(--g-gold-border);
+  vertical-align: -0.1em;
+}
+
 /* ── FIND PHOTOS CTA ─────────────────────────── */
 .find-photos-cta {
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: 0.5rem;
   font-family: 'Josefin Sans', sans-serif;
   font-weight: 400;
-  font-size: 0.7rem;
+  font-size: 0.72rem;
   letter-spacing: 0.18em;
   text-transform: uppercase;
-  color: var(--g-gold);
+  color: var(--g-gold-bright);
   text-decoration: none;
-  padding: 0.55rem 1.4rem;
+  padding: 0.75rem 1.8rem;
   border: 1px solid var(--g-gold-border);
   border-radius: 30px;
-  margin-top: 0.5rem;
+  margin-top: 0.6rem;
+  background: rgba(7, 10, 15, 0.38);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
   transition: background var(--g-transition), border-color var(--g-transition), color var(--g-transition), box-shadow var(--g-transition);
 }
 .find-photos-cta:hover {
   background: var(--g-gold-dim);
   border-color: var(--g-gold);
   color: var(--g-gold-bright);
-  box-shadow: 0 0 20px var(--g-gold-glow);
+  box-shadow: 0 0 24px var(--g-gold-glow);
   text-decoration: none;
 }
-.cta-icon {
-  font-size: 0.95rem;
+.cta-icon { font-size: 1rem; }
+
+.find-photos-cta:focus-visible,
+.scroll-cue:focus-visible,
+.session-filter .session-tab:focus-visible {
+  outline: 2px solid var(--g-gold-bright);
+  outline-offset: 3px;
+}
+
+/* Scroll cue */
+.scroll-cue {
+  position: absolute;
+  left: 50%;
+  bottom: 1rem;
+  z-index: 2;
+  width: 28px;
+  height: 48px;
+  transform: translateX(-50%);
+  display: flex;
+  justify-content: center;
+}
+.scroll-cue::before {
+  content: '';
+  width: 1px;
+  height: 100%;
+  background: linear-gradient(to bottom, transparent, var(--g-gold-border));
+}
+.scroll-cue span {
+  position: absolute;
+  top: 0;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--g-gold-bright);
+  box-shadow: 0 0 8px var(--g-gold);
+  opacity: 0;
+  animation: cueDrop 2.4s cubic-bezier(0.5, 0, 0.2, 1) 2.2s infinite;
+}
+@keyframes cueDrop {
+  0%   { opacity: 0; transform: translateY(0); }
+  20%  { opacity: 1; }
+  80%  { opacity: 1; }
+  100% { opacity: 0; transform: translateY(44px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cover-img { transition: none; opacity: 1; transform: none; }
+  .cover-content > * { animation: none; }
+  .scroll-cue span { animation: none; }
 }
 
 /* ── SESSION FILTER ──────────────────────────── */
+.session-bar {
+  position: relative;
+  z-index: 40;
+  border-bottom: 1px solid rgba(200, 167, 107, 0.08);
+}
+.session-bar--sticky {
+  position: sticky;
+  top: 0;
+  background: var(--g-background);
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+  backdrop-filter: blur(14px) saturate(1.2);
+}
+
 .session-filter {
   display: flex;
-  flex-wrap: wrap;
   gap: 0.5rem;
-  justify-content: center;
-  padding: 1.5rem 0 0.5rem;
+  padding: 0.9rem 1rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.session-filter::-webkit-scrollbar { display: none; }
+.session-filter .session-tab { flex: none; white-space: nowrap; }
+/* centre when it fits, scroll from the left when it doesn't */
+.session-filter > :first-child { margin-left: auto; }
+.session-filter > :last-child  { margin-right: auto; }
+
+@media (min-width: 768px) {
+  .session-filter { flex-wrap: wrap; justify-content: center; overflow: visible; }
+  .session-filter > :first-child,
+  .session-filter > :last-child { margin: 0; }
 }
 
 /* Override DaisyUI .btn .btn-xs completely within session filter */
@@ -640,6 +837,8 @@ Explore the photographs from {{ event.name }}. View the event gallery and find y
 const galleryEl = document.getElementById("lightgallery");
 const loadMoreBtn = document.getElementById("loadMoreBtn");
 const loadingIcon = document.getElementById("loading-icon");
+const galleryError = document.getElementById("gallery-error");
+const retryGalleryBtn = document.getElementById("retry-gallery");
 
 let offset = parseInt("{{ photos|length }}");
 const limit = 24;
@@ -682,137 +881,319 @@ window.addEventListener("popstate", () => {
 });
 
 // LOAD MORE
-if (loadMoreBtn) {
-  loadMoreBtn.addEventListener("click", async () => {
-    loadMoreBtn.disabled = true;
-    loadMoreBtn.innerText = "Loading...";
+
+// INFINITE SCROLL
+const gallerySentinel = document.getElementById("gallery-sentinel");
+
+let totalPhotos = Number("{{ total_photos }}");
+let isLoading = false;
+let galleryRequestController = null;
+let galleryRequestId = 0;
+
+// Add newly fetched photos to the gallery
+
+function appendPhotos(photos) {
+
+    const newGalleryItems = [];
+
+    photos.forEach(photo => {
+        const a = document.createElement("a");
+
+        a.href = photo.medium;
+        a.className = "gallery-item group";
+
+        if (photo.large) {
+            a.dataset.downloadUrl = photo.large;
+        }
+
+        const wrapper = document.createElement("div");
+        wrapper.className = "img-wrap";
+
+        const img = document.createElement("img");
+        img.src = photo.thumb;
+        img.loading = "lazy";
+        img.decoding = "async";
+        img.alt = "Event photos";
+
+        const shimmer = document.createElement("div");
+        shimmer.className = "img-shimmer";
+
+        wrapper.appendChild(img);
+        wrapper.appendChild(shimmer);
+        a.appendChild(wrapper);
+
+        galleryEl.appendChild(a);
+
+        const item = {
+            src: photo.medium,
+            thumb: photo.thumb
+        };
+
+        if (photo.large) {
+            item.downloadUrl = photo.large;
+        }
+
+        newGalleryItems.push(item);
+    });
+
+    if (isGalleryOpen) {
+
+        // Add slides without losing the current position
+        const updatedItems = [
+            ...galleryInstance.galleryItems,
+            ...newGalleryItems
+        ];
+
+        galleryInstance.updateSlides(
+            updatedItems,
+            galleryInstance.index
+        );
+
+    } else {
+
+        // Refresh normally when viewer is closed
+        galleryInstance.refresh();
+    }
+}
+
+
+// Keep the cover's photo count in step with the visible set
+function setCoverCount(n) {
+    const el = document.getElementById("cover-count");
+    if (!el) return;
+    el.textContent = n + (n === 1 ? " photograph" : " photographs");
+    el.hidden = n === 0;
+}
+
+// Fetch the next batch of photos
+async function loadNextBatch() {
+    if (isLoading || offset >= totalPhotos) return;
+
+    isLoading = true;
+    galleryError.classList.add("hidden");
+
+    const requestId = galleryRequestId;
+    const controller = new AbortController();
+    galleryRequestController = controller;
+
+    const loadingIcon = document.getElementById("loading-icon");
     loadingIcon.classList.remove("hidden");
 
-    const currentParams = new URLSearchParams(window.location.search);
-    currentParams.set("offset", offset);
-    currentParams.set("limit", limit);
-    const emptyState = document.getElementById("emptyState");
+    try {
+        const params = new URLSearchParams(window.location.search);
+        params.set("offset", offset);
+        params.set("limit", limit);
 
-    const res = await fetch(`?${currentParams.toString()}`, {
-      headers: { "X-Requested-With": "XMLHttpRequest" },
-    });
+        const response = await fetch(`?${params.toString()}`, {
+            headers: {
+                "X-Requested-With": "XMLHttpRequest"
+            },
+            signal: controller.signal
+        });
 
-    const data = await res.json();
+        if (!response.ok) {
+            throw new Error("Failed to load photos");
+        }
 
-    data.photos.forEach(photo => {
-      const a = document.createElement("a");
-      a.href = photo.medium;
-      a.dataset.downloadUrl = photo.large;
-      a.className = "gallery-item group";
+        const data = await response.json();
 
-      a.innerHTML = `
-        <div class="img-wrap">
-          <img src="${photo.thumb}" loading="lazy" alt="Event Photos">
-          <div class="img-shimmer"></div>
-        </div>
-      `;
+        // Ignore responses from an outdated request
+        if (requestId !== galleryRequestId) return;
 
-      galleryEl.appendChild(a);
-    });
-   
-    galleryInstance.refresh();
+        appendPhotos(data.photos);
 
-    offset = data.loaded_photos;
+        offset = data.loaded_photos;
+        totalPhotos = data.total_photos;
 
-    if (offset >= data.total_photos) {
-      loadMoreBtn.style.display = "none";
-    } else {
-      loadMoreBtn.disabled = false;
-      loadMoreBtn.innerText = "Load More Photos";
+        // Resume automatic loading after successful request
+        if (offset < totalPhotos) {
+            observer.observe(gallerySentinel);
+        }
+
+        // Stop observing when all photos are loaded
+        if (offset >= totalPhotos) {
+            observer.disconnect();
+        }
+
+    } catch (error) {
+        if (error.name !== "AbortError") {
+        console.error("Gallery loading error:", error);
+
+        // Stop automatic requests after a failure
+        observer.unobserve(gallerySentinel);
+
+        // Show retry option
+        galleryError.classList.remove("hidden");
     }
 
-    loadingIcon.classList.add("hidden");
-  });
-  }
-  /* ============================================================
+    } finally {
+        if (requestId === galleryRequestId) {
+            isLoading = false;
+            loadingIcon.classList.add("hidden");
+        }
+    }
+}
+// RETRY BUTTON
+retryGalleryBtn.addEventListener("click", () => {
+    loadNextBatch();
+});
+// LOAD MORE PHOTOS WHILE VIEWING IN LIGHTGALLERY
+galleryEl.addEventListener("lgAfterSlide", () => {
+
+    if (!isGalleryOpen || isLoading || offset >= totalPhotos) {
+        return;
+    }
+
+    const currentIndex = galleryInstance.index;
+    const loadedSlides = galleryInstance.galleryItems.length;
+
+    // Fetch more when approaching the last two loaded slides
+    if (currentIndex >= loadedSlides - 2) {
+        loadNextBatch();
+    }
+
+});
+
+// Watch the sentinel near the bottom of the gallery
+const observer = new IntersectionObserver((entries) => {
+    if (entries[0].isIntersecting) {
+        loadNextBatch();
+    }
+}, {
+    root: null,
+    rootMargin: "600px",
+    threshold: 0
+});
+
+if (offset < totalPhotos) {
+    observer.observe(gallerySentinel);
+}
+
+  
+/* ============================================================
    SESSION TAB SWITCH (AJAX)
    ============================================================ */
 
 const sessionTabs = document.querySelectorAll(".session-tab");
 
 sessionTabs.forEach(tab => {
-  tab.addEventListener("click", async (e) => {
-    e.preventDefault();
+    tab.addEventListener("click", async (e) => {
+        e.preventDefault();
 
-    const sessionId = tab.dataset.session || "";
+        const sessionId = tab.dataset.session || "";
 
-    // Update URL without reload
-    const newUrl = sessionId ? `?session=${sessionId}` : window.location.pathname;
-    history.pushState({}, "", newUrl);
+        // Update URL without page reload
+        const newUrl = sessionId
+            ? `?session=${sessionId}`
+            : window.location.pathname;
 
-    // UI active state switching
-    sessionTabs.forEach(t => {
-      t.classList.remove("btn-primary");
-      t.classList.add("btn-outline");
+        history.pushState({}, "", newUrl);
+
+        // Update active tab
+        sessionTabs.forEach(t => {
+            t.classList.remove("btn-primary");
+            t.classList.add("btn-outline");
+        });
+
+        tab.classList.remove("btn-outline");
+        tab.classList.add("btn-primary");
+
+        // Cancel any previous gallery request
+        galleryRequestId++;
+
+        if (galleryRequestController) {
+            galleryRequestController.abort();
+        }
+
+        // Stop observing while switching sessions
+        observer.disconnect();
+
+        // Reset gallery state
+        isLoading = true;
+        offset = 0;
+        totalPhotos = 0;
+
+        galleryEl.innerHTML = "";
+
+        // The filter bar is sticky now: if the viewer is deep in the grid,
+        // bring them back to the top of the new session's photos.
+        const coverEl = document.querySelector(".gallery-cover");
+        if (coverEl && window.scrollY > coverEl.offsetHeight) {
+            window.scrollTo({ top: coverEl.offsetHeight });
+        }
+
+        const emptyState = document.getElementById("emptyState");
+        const loadingIcon = document.getElementById("loading-icon");
+
+        emptyState.classList.add("hidden");
+        loadingIcon.classList.remove("hidden");
+        galleryError.classList.add("hidden");
+
+        // Prepare new request
+        const requestId = galleryRequestId;
+        const controller = new AbortController();
+
+        galleryRequestController = controller;
+
+        const params = new URLSearchParams();
+
+        if (sessionId) {
+            params.set("session", sessionId);
+        }
+
+        params.set("offset", 0);
+        params.set("limit", limit);
+
+        try {
+            const response = await fetch(`?${params.toString()}`, {
+                headers: {
+                    "X-Requested-With": "XMLHttpRequest"
+                },
+                signal: controller.signal
+            });
+
+            if (!response.ok) {
+                throw new Error("Failed to load session photos");
+            }
+
+            const data = await response.json();
+
+            // Ignore outdated responses
+            if (requestId !== galleryRequestId) return;
+
+            // Add first batch of photos
+            appendPhotos(data.photos);
+
+            offset = data.loaded_photos;
+            totalPhotos = data.total_photos;
+
+            setCoverCount(data.total_photos);
+
+            // Handle empty gallery
+            if (data.photos.length === 0) {
+                emptyState.classList.remove("hidden");
+            }
+
+            // Restart infinite scrolling if more photos exist
+            if (offset < totalPhotos) {
+                observer.observe(gallerySentinel);
+            }
+
+        } catch (error) {
+            if (error.name !== "AbortError") {
+                console.error("Session loading error:", error);
+            }
+
+        } finally {
+            if (requestId === galleryRequestId) {
+                isLoading = false;
+                loadingIcon.classList.add("hidden");
+                galleryRequestController = null;
+            }
+        }
     });
-    tab.classList.remove("btn-outline");
-    tab.classList.add("btn-primary");
-
-    // Reset UI
-    galleryEl.innerHTML = "";
-    offset = 0;
-    loadMoreBtn.style.display = "none";
-    loadingIcon.classList.remove("hidden");
-
-    // Fetch first batch
-    const params = new URLSearchParams();
-    if (sessionId) params.set("session", sessionId);
-    params.set("offset", 0);
-    params.set("limit", limit);
-
-    const res = await fetch(`?${params.toString()}`, {
-      headers: { "X-Requested-With": "XMLHttpRequest" },
-    });
-
-    const data = await res.json();
-
-    data.photos.forEach(photo => {
-      const a = document.createElement("a");
-      a.href = photo.medium;
-      a.dataset.downloadUrl = photo.large;
-      a.className = "gallery-item group";
-
-      a.innerHTML = `
-        <div class="img-wrap">
-          <img src="${photo.thumb}" loading="lazy" alt="Event Photos">
-          <div class="img-shimmer"></div>
-        </div>
-      `;
-
-      galleryEl.appendChild(a);
-    });
-
-    galleryInstance.refresh();
-
-    offset = data.loaded_photos;
-  const emptyState = document.getElementById("emptyState");
-
-// Hide first (reset state)
-emptyState.classList.add("hidden");
-
-// If no photos returned
-if (data.photos.length === 0) {
-  emptyState.classList.remove("hidden");
-  loadMoreBtn.style.display = "none";
-} else {
-  if (offset < data.total_photos) {
-    loadMoreBtn.style.display = "inline-flex";
-    loadMoreBtn.disabled = false;
-    loadMoreBtn.innerText = "Load More Photos";
-  } else {
-    loadMoreBtn.style.display = "none";
-  }
-}
-   
-
-    loadingIcon.classList.add("hidden");
-  });
 });
+
 
 </script>
 <script>
@@ -823,6 +1204,52 @@ if (data.photos.length === 0) {
       e.preventDefault();
     });
   }
+</script>
+
+<script>
+/* Cover hero: reveal the photo once loaded + gentle parallax */
+(function () {
+  const cover = document.querySelector(".gallery-cover");
+  if (!cover) return;
+
+  const img = cover.querySelector(".cover-img");
+  if (img) {
+    const reveal = () => img.classList.add("is-loaded");
+    const fail = () => cover.classList.remove("has-cover"); // fall back to the plain hero
+    if (img.complete) {
+      img.naturalWidth ? reveal() : fail();
+    } else {
+      img.addEventListener("load", reveal, { once: true });
+      img.addEventListener("error", fail, { once: true });
+    }
+  }
+
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+  const media = cover.querySelector(".cover-media");
+  const content = cover.querySelector(".cover-content");
+  const cue = cover.querySelector(".scroll-cue");
+  if (!media || !content) return;
+
+  let ticking = false;
+  function update() {
+    ticking = false;
+    const h = cover.offsetHeight;
+    const y = Math.min(Math.max(window.scrollY, 0), h);
+    media.style.transform = "translate3d(0," + (y * 0.3) + "px,0)";
+    const fade = 1 - Math.min(y / (h * 0.55), 1);
+    content.style.opacity = fade;
+    if (cue) cue.style.opacity = fade;
+  }
+
+  window.addEventListener("scroll", function () {
+    if (!ticking) {
+      ticking = true;
+      requestAnimationFrame(update);
+    }
+  }, { passive: true });
+  update();
+})();
 </script>
 
 {% endblock %}

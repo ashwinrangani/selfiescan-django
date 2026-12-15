@@ -16,11 +16,18 @@ from allauth.headless.contrib.rest_framework.authentication import XSessionToken
 from ..models import Event, Subscription
 
 
+
 def _subscription_error(user):
-    """Return an error response tuple when uploads are not currently allowed."""
-    sub = Subscription.objects.filter(photographer=user).first()
-    if sub is None:
-        return ("No subscription found", status.HTTP_403_FORBIDDEN)
+    """Check whether the photographer is allowed to upload."""
+
+    # Create a FREE subscription automatically if missing.
+    sub, created = Subscription.objects.get_or_create(
+        photographer=user,
+        defaults={
+            'subscription_type': 'FREE',
+            'photo_count': 0,
+        }
+    )
 
     if sub.subscription_type == "FREE":
         if sub.photo_count >= 100:
@@ -32,7 +39,11 @@ def _subscription_error(user):
             return ("Subscription expired", status.HTTP_403_FORBIDDEN)
         return None
 
-    return ("Uploads are not allowed for this subscription", status.HTTP_403_FORBIDDEN)
+    return (
+        "Uploads are not allowed for this subscription",
+        status.HTTP_403_FORBIDDEN
+    )
+
 
 
 def _sanitize_filename(name: str) -> str:
@@ -110,7 +121,6 @@ def get_presigned_url(request, event_id):
     except Exception:
         # Avoid returning cloud credentials or internal exception details.
         return Response({"error": "Could not create upload URL"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-
 
 
 

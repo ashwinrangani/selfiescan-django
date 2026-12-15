@@ -1,0 +1,792 @@
+{% comment %}
+  partials/event_print_card.html
+
+  Printable QR card for an event. Three themes (plain, wedding, social function),
+  studio name or logo header, print on A6 / A5 / A4, or download a PNG up to A2 @ 300 dpi.
+  Uses event.qr_code, event.name, event.studio_name, event.branding_image - no extra context needed.
+  Include from event_detail.html:
+      {% include "partials/event_print_card.html" %}
+
+  The card (preview, print and PNG) is drawn by ONE canvas renderer in the script below,
+  so they always match. Themes are defined in the THEMES object in that script.
+{% endcomment %}
+
+{% if event.qr_code %}
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600&family=Fredoka:wght@500;600&family=Hurricane&family=Josefin+Sans:wght@400;600&family=Poppins:wght@500;700&display=swap" rel="stylesheet">
+
+<style>
+  .epc-toolbar {
+    display: flex; flex-wrap: wrap; gap: 1rem;
+    align-items: center; justify-content: space-between;
+    margin-bottom: .75rem;
+  }
+  .epc-toolbar-title { font-weight: 600; font-size: 1.05rem; margin: 0; }
+  .epc-toolbar-hint { font-size: .875rem; opacity: .7; margin: .15rem 0 0; }
+  .epc-controls { display: flex; flex-wrap: wrap; gap: 1rem 1.25rem; align-items: center; }
+  .epc-group { display: flex; gap: .5rem; align-items: center; }
+  .epc-controls [hidden] { display: none !important; }
+  .epc-stage { display: flex; justify-content: center; padding: 1rem 0; }
+  .epc-preview {
+    display: block; width: min(100%, 420px); height: auto;
+    background: #fff; box-shadow: 0 8px 28px rgba(0, 0, 0, .18);
+  }
+
+  /* Print: the card canvas is moved into .epc-print-root and every other child of <body> is hidden */
+  .epc-print-root { display: none; }
+  .epc-print-root canvas { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  @media print {
+    body.epc-printing > *:not(.epc-print-root) { display: none !important; }
+    body.epc-printing .epc-print-root { display: block; }
+    body.epc-printing { margin: 0 !important; padding: 0 !important; background: #fff !important; }
+  }
+</style>
+
+{# CARD SETTINGS: data-logo-width / data-logo-height = MAXIMUM logo size, in % of card width (max width ~71); the logo keeps its own shape inside it. Card texts can be edited here too. #}
+<section id="epc" class="p-3"
+         data-event-name="{{ event.name }}"
+         data-studio-name="{{ event.studio_name|default:'' }}"
+         data-qr-url="{{ event.qr_code.url }}"
+         data-logo-url="{% if event.branding_image %}{{ event.branding_image.url }}{% endif %}"
+         data-logo-width="56"
+         data-logo-height="22"
+         data-cta-text="Scan to find your photos"
+         data-brand-text="Powered by photoflow.in">
+  <div class="epc-toolbar">
+    <div>
+      <h3 class="epc-toolbar-title">Printable QR card</h3>
+      <p class="epc-toolbar-hint">
+        {% if event.is_find_photos_enabled %}
+          Guests scan it to find their photos from this event.
+        {% else %}
+          Find Photos is turned off for this event, so guests won't be able to use this QR until you enable it.
+        {% endif %}
+      </p>
+    </div>
+    <div class="epc-controls">
+      <div class="epc-group">
+        <select id="epcTheme" class="select select-sm select-bordered" aria-label="Card theme">
+          <option value="plain" selected>Theme: plain</option>
+          <option value="wedding1">Theme: wedding 1</option>
+          <option value="wedding2">Theme: wedding 2</option>
+          <option value="social1">Theme: social function 1</option>
+          <option value="social2">Theme: social function 2</option>
+        </select>
+      </div>
+      <div class="epc-group">
+        <select id="epcHeader" class="select select-sm select-bordered" aria-label="Show studio name or logo on the card">
+          <option value="name">Header: studio name</option>
+          <option value="logo"{% if not event.studio_name and event.branding_image %} selected{% endif %}>Header: logo</option>
+        </select>
+        <button type="button" id="epcLogoBtn" class="btn btn-outline btn-sm" hidden>Upload logo</button>
+        <input type="file" id="epcLogoFile" accept="image/png,image/jpeg,image/webp" hidden>
+      </div>
+      <div class="epc-group">
+        <select id="epcSize" class="select select-sm select-bordered" aria-label="Paper size for printing">
+          <option value="A6">A6 – table card</option>
+          <option value="A5" selected>A5</option>
+          <option value="A4">A4 – poster</option>
+        </select>
+        <button type="button" id="epcPrint" class="btn btn-primary btn-sm">Print card</button>
+      </div>
+      <div class="epc-group">
+        <select id="epcPngSize" class="select select-sm select-bordered" aria-label="PNG size">
+          <option value="A4" selected>A4 · 2480×3508 px</option>
+          <option value="A3">A3 · 3508×4961 px</option>
+          <option value="A2">A2 · 4961×7016 px</option>
+        </select>
+        <button type="button" id="epcPng" class="btn btn-outline btn-sm">Download PNG</button>
+      </div>
+    </div>
+  </div>
+  <p id="epcStatus" class="epc-toolbar-hint" role="status" aria-live="polite"></p>
+
+  <div class="epc-stage">
+    <canvas id="epcPreview" class="epc-preview" width="1000" height="1414" role="img"
+            aria-label="Preview of the printable QR card for {{ event.name }}"></canvas>
+  </div>
+</section>
+
+<script>
+  (function () {
+    var root = document.getElementById("epc");
+    var preview = document.getElementById("epcPreview");
+    if (!root || !preview) return;
+
+    var themeSel = document.getElementById("epcTheme");
+    var headSel = document.getElementById("epcHeader");
+    var logoBtn = document.getElementById("epcLogoBtn");
+    var logoFile = document.getElementById("epcLogoFile");
+    var printSel = document.getElementById("epcSize");
+    var printBtn = document.getElementById("epcPrint");
+    var pngSel = document.getElementById("epcPngSize");
+    var pngBtn = document.getElementById("epcPng");
+    var statusEl = document.getElementById("epcStatus");
+
+    // Server data arrives via data-* attributes
+    var eventName = root.dataset.eventName || "";
+    var studioName = root.dataset.studioName || "";
+    var qrUrl = root.dataset.qrUrl;
+    var logoUrl = root.dataset.logoUrl || "";            // event branding logo, if one is saved
+    var ctaText = root.dataset.ctaText || "Scan to find your photos";
+    var brandText = root.dataset.brandText || "Powered by photoflow.in";
+    var LOGO_W = Math.min(71, parseFloat(root.dataset.logoWidth) || 56); // logo box, in u
+    var LOGO_H = parseFloat(root.dataset.logoHeight) || 22;
+
+    function setStatus(msg) { statusEl.textContent = msg || ""; }
+    function coded(code) { var e = new Error(code); e.code = code; return e; }
+
+    /* =====================================================================
+       Everything below is drawn on a canvas. "u" = 1% of the card width, so
+       all sizes scale with the output (preview, print, PNG at any size).
+       ===================================================================== */
+    var SERIF = '"Cormorant Garamond", Georgia, "Times New Roman", serif';
+    var HURRICANE = '"Hurricane", "Cormorant Garamond", Georgia, serif'; // script: small x-height, so it is set large
+    var SANS = '"Josefin Sans", "Helvetica Neue", Arial, sans-serif';
+    var POP = '"Poppins", "Helvetica Neue", Arial, sans-serif';
+    var FREDOKA = '"Fredoka", "Poppins", "Helvetica Neue", Arial, sans-serif';
+
+    // ---------- small drawing helpers ----------
+    function toTitleCase(str) {
+      return str.toLowerCase().replace(/(^|[\s\-(&])(\p{L})/gu, function (m, a, b) { return a + b.toUpperCase(); });
+    }
+
+    function rng(seed) { // deterministic random numbers, so backgrounds are identical in preview, print and PNG
+      return function () {
+        seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+        var t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    function blob(ctx, x, y, r, rgb, a) { // soft radial colour wash
+      var g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, "rgba(" + rgb + "," + a + ")");
+      g.addColorStop(1, "rgba(" + rgb + ",0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
+    }
+
+    function roundRectPath(ctx, x, y, w, h, r) {
+      r = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+    }
+
+    function petal(ctx, x, y, s, rot, color, alpha) {
+      ctx.save();
+      ctx.translate(x, y); ctx.rotate(rot);
+      ctx.globalAlpha = alpha; ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(0, -s);
+      ctx.quadraticCurveTo(s * 0.9, -s * 0.25, 0, s);
+      ctx.quadraticCurveTo(-s * 0.9, -s * 0.25, 0, -s);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // ---------- backgrounds ----------
+    function bgPlain(ctx, W, H) {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    function bgWedding(ctx, W, H, u) {
+      ctx.fillStyle = "#fdf7f1";
+      ctx.fillRect(0, 0, W, H);
+      blob(ctx, 0.04 * W, 0.03 * H, 62 * u, "246,196,206", 0.8);   // blush
+      blob(ctx, 1.00 * W, 0.10 * H, 46 * u, "214,230,208", 0.75);  // sage
+      blob(ctx, 0.98 * W, 0.98 * H, 66 * u, "243,214,174", 0.8);   // champagne
+      blob(ctx, 0.00 * W, 0.92 * H, 48 * u, "248,208,216", 0.65);  // blush
+
+      var R = rng(7);
+      var pal = ["#f4b8c1", "#f8d3d8", "#eaa9b4", "#f6dfc4", "#fbe6e9"];
+      var corners = [[0, 0], [W, 0], [0, H], [W, H]];
+      var i, c, ang, rad, x, y;
+      for (i = 0; i < 84; i++) { // petals drifting in from the corners
+        c = corners[i % 4]; ang = R() * Math.PI * 2; rad = Math.pow(R(), 1.4) * 40 * u;
+        x = c[0] + Math.cos(ang) * rad; y = c[1] + Math.sin(ang) * rad;
+        petal(ctx, x, y, (1.3 + R() * 1.9) * u, R() * Math.PI * 2, pal[Math.floor(R() * pal.length)], 0.5 + R() * 0.35);
+      }
+      ctx.fillStyle = "rgba(196,154,92,0.75)";
+      for (i = 0; i < 36; i++) { // tiny gold sparkles
+        c = corners[i % 4]; ang = R() * Math.PI * 2; rad = Math.pow(R(), 1.2) * 38 * u;
+        ctx.beginPath();
+        ctx.arc(c[0] + Math.cos(ang) * rad, c[1] + Math.sin(ang) * rad, (0.2 + R() * 0.3) * u, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function bgSocial(ctx, W, H, u) {
+      var g = ctx.createLinearGradient(0, 0, W, H);
+      g.addColorStop(0, "#1b1464");
+      g.addColorStop(0.5, "#6a1b9a");
+      g.addColorStop(1, "#d81b60");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, W, H);
+      blob(ctx, 0.85 * W, 0.12 * H, 55 * u, "255,209,102", 0.30);  // amber glow
+      blob(ctx, 0.10 * W, 0.86 * H, 60 * u, "6,214,160", 0.22);    // teal glow
+
+      var R = rng(11), i, x, y, r;
+      for (i = 0; i < 18; i++) { // bokeh
+        x = R() * W; y = R() * H; r = (4 + R() * 10) * u;
+        ctx.fillStyle = "rgba(255,255,255," + (0.05 + R() * 0.09) + ")";
+        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = "rgba(255,255,255,0.12)"; ctx.lineWidth = 0.25 * u; ctx.stroke();
+      }
+      var cols = ["#ffd166", "#06d6a0", "#ef476f", "#4cc9f0", "#ffffff"];
+      var R2 = rng(23);
+      for (i = 0; i < 110; i++) { // confetti, kept mostly off the text area
+        x = R2() * W; y = R2() * H;
+        var inside = x > 14 * u && x < W - 14 * u && y > 18 * u && y < H - 18 * u;
+        var keep = !inside || R2() > 0.8;
+        var w = (1.2 + R2() * 1.6) * u, h = (0.6 + R2() * 0.7) * u, rot = R2() * Math.PI, col = cols[Math.floor(R2() * cols.length)], round = R2() < 0.3;
+        if (!keep) continue;
+        ctx.save();
+        ctx.translate(x, y); ctx.rotate(rot);
+        ctx.fillStyle = col; ctx.globalAlpha = 0.9;
+        if (round) { ctx.beginPath(); ctx.arc(0, 0, h * 0.9, 0, Math.PI * 2); ctx.fill(); }
+        else { ctx.fillRect(-w / 2, -h / 2, w, h); }
+        ctx.restore();
+      }
+    }
+
+    function mandala(ctx, x, y, R, u, color) { // line-art mandala, centred on (x, y)
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 0.25 * u;
+      [1, 0.93, 0.64, 0.3].forEach(function (k) { ctx.beginPath(); ctx.arc(0, 0, R * k, 0, Math.PI * 2); ctx.stroke(); });
+      function ring(n, r0, r1, w) { // ring of pointed petals
+        for (var i = 0; i < n; i++) {
+          ctx.save();
+          ctx.rotate(i * 2 * Math.PI / n);
+          ctx.beginPath();
+          ctx.moveTo(0, -r0);
+          ctx.quadraticCurveTo(w * R, -(r0 + r1) / 2, 0, -r1);
+          ctx.quadraticCurveTo(-w * R, -(r0 + r1) / 2, 0, -r0);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+      ring(24, 0.64 * R, 0.93 * R, 0.07);
+      ring(12, 0.30 * R, 0.64 * R, 0.11);
+      for (var i = 0; i < 48; i++) {
+        var a = i * 2 * Math.PI / 48;
+        ctx.beginPath(); ctx.arc(Math.cos(a) * R * 0.965, Math.sin(a) * R * 0.965, 0.22 * u, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    function bgRoyal(ctx, W, H, u) { // deep maroon with gold mandalas in the corners
+      var g = ctx.createLinearGradient(0, 0, 0, H);
+      g.addColorStop(0, "#4a0a17"); g.addColorStop(0.5, "#7a1a2a"); g.addColorStop(1, "#4a0a17");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, W, H);
+      blob(ctx, W / 2, 0.3 * H, 70 * u, "255,196,110", 0.12);
+      var gold = "rgba(229,188,100,0.42)";
+      mandala(ctx, 0, 0, 40 * u, u, gold);
+      mandala(ctx, W, 0, 40 * u, u, gold);
+      mandala(ctx, 0, H, 40 * u, u, gold);
+      mandala(ctx, W, H, 40 * u, u, gold);
+      var R = rng(31), i, x, y;
+      ctx.fillStyle = "rgba(240,205,130,0.8)";
+      for (i = 0; i < 70; i++) { // gold dust, mostly at the edges
+        x = R() * W; y = R() * H;
+        if (x > 16 * u && x < W - 16 * u && y > 20 * u && y < H - 20 * u && R() < 0.85) continue;
+        ctx.beginPath(); ctx.arc(x, y, (0.15 + R() * 0.25) * u, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+
+    function bgMemphis(ctx, W, H, u) { // bright cream with playful pop-art shapes around the edges
+      ctx.fillStyle = "#fff4d6";
+      ctx.fillRect(0, 0, W, H);
+      var cols = ["#ff6b6b", "#2ec4b6", "#3a86ff", "#ffbe0b", "#8338ec", "#ff006e"];
+      [[0.02, 0.03, 14, 0], [1.0, 0.06, 10, 1], [0.0, 0.96, 12, 2], [0.98, 0.95, 10, 3]].forEach(function (b) {
+        ctx.fillStyle = cols[b[3]];
+        ctx.beginPath(); ctx.arc(b[0] * W, b[1] * H, b[2] * u, 0, Math.PI * 2); ctx.fill();
+      });
+      var R = rng(41), n = 0, tries = 0;
+      while (n < 30 && tries < 600) {
+        tries++;
+        var x = R() * W, y = R() * H;
+        if (x > 18 * u && x < W - 18 * u && y > 8 * u && y < H - 16 * u) continue;       // keep the middle (and the header) clear
+        if (x > W - 52 * u && y > H - 14 * u) continue;                                    // keep the credit line clear
+        var col = cols[Math.floor(R() * cols.length)], s = (2 + R() * 3.5) * u, kind = Math.floor(R() * 5);
+        ctx.save();
+        ctx.translate(x, y); ctx.rotate(R() * Math.PI * 2);
+        ctx.fillStyle = col; ctx.strokeStyle = col; ctx.lineWidth = 0.7 * u; ctx.lineCap = "round";
+        if (kind === 0) { ctx.beginPath(); ctx.arc(0, 0, s * 0.7, 0, Math.PI * 2); ctx.fill(); }
+        else if (kind === 1) { ctx.beginPath(); ctx.moveTo(0, -s); ctx.lineTo(s * 0.9, s * 0.7); ctx.lineTo(-s * 0.9, s * 0.7); ctx.closePath(); ctx.fill(); }
+        else if (kind === 2) { ctx.beginPath(); ctx.arc(0, 0, s * 0.7, 0, Math.PI * 2); ctx.stroke(); }
+        else if (kind === 3) { ctx.beginPath(); ctx.moveTo(-s * 0.7, 0); ctx.lineTo(s * 0.7, 0); ctx.moveTo(0, -s * 0.7); ctx.lineTo(0, s * 0.7); ctx.stroke(); }
+        else { ctx.beginPath(); for (var t = 0; t <= 1.001; t += 0.05) { var px = (t - 0.5) * 2.4 * s, py = Math.sin(t * Math.PI * 4) * s * 0.28; if (t === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py); } ctx.stroke(); }
+        ctx.restore();
+        n++;
+      }
+      ctx.fillStyle = "rgba(27,31,75,0.28)"; // two dot-grid patches
+      [[7 * u, 0.5 * H], [W - 7 * u, 0.62 * H]].forEach(function (c) {
+        for (var gx = 0; gx < 3; gx++) for (var gy = 0; gy < 5; gy++) {
+          ctx.beginPath(); ctx.arc(c[0] + (gx - 1) * 2.6 * u, c[1] + (gy - 2) * 2.6 * u, 0.4 * u, 0, Math.PI * 2); ctx.fill();
+        }
+      });
+    }
+
+    // ---------- themes ----------
+    // Sizes are in u. colors.corner = camera focus brackets, colors.accent = divider.
+    var THEMES = {
+      plain: {
+        background: bgPlain,
+        name:   { family: SERIF, weight: 600, size: 9,   lh: 1.08, spacing: 0.01 },
+        studio: { family: SANS,  weight: 400, size: 3.8, lh: 1.3,  spacing: 0.12 },
+        cta:    { family: SANS,  weight: 600, size: 4.4, lh: 1.3,  spacing: 0.03 },
+        brand:  { family: SANS,  weight: 400, size: 2.8, lh: 1.3,  spacing: 0.06 },
+        divider: "line",
+        panel: { border: "#e8e1d6", shadow: false },
+        colors: { ink: "#1c1814", studio: "#1c1814", accent: "#9c7a2e", corner: "#9c7a2e", ctaBg: "#1c1814", ctaFg: "#ffffff", brand: "#7a6f60" }
+      },
+      wedding1: {
+        background: bgWedding,
+        name:   { family: HURRICANE, weight: 400, size: 15, lh: 1.0, spacing: 0, script: true }, // script: ALL-CAPS names are shown in Title Case
+        studio: { family: SANS,   weight: 400, size: 3.6, lh: 1.3,  spacing: 0.22 },
+        cta:    { family: SANS,   weight: 600, size: 4.4, lh: 1.3,  spacing: 0.06 },
+        brand:  { family: SANS,   weight: 400, size: 2.8, lh: 1.3,  spacing: 0.06 },
+        divider: "diamond",
+        panel: { border: "#ecd3c8", shadow: true },
+        colors: { ink: "#5a2a35", studio: "#8a5a4a", accent: "#b8865b", corner: "#b8865b", ctaBg: "#7b2d3b", ctaFg: "#ffffff", brand: "#8a6a6a" }
+      },
+      wedding2: {
+        background: bgRoyal,
+        name:   { family: SERIF, weight: 600, size: 10.5, lh: 1.1, spacing: 0.02 },
+        studio: { family: SANS,  weight: 400, size: 3.6,  lh: 1.3, spacing: 0.22 },
+        cta:    { family: SANS,  weight: 600, size: 4.4,  lh: 1.3, spacing: 0.06 },
+        brand:  { family: SANS,  weight: 400, size: 2.8,  lh: 1.3, spacing: 0.06 },
+        divider: "diamond",
+        panel: { border: "#e0b862", borderWidth: 0.7, shadow: true },
+        colors: { ink: "#f6dfa8", studio: "#f3e3bf", accent: "#e0b862", corner: "#e0b862", ctaBg: "#e0b862", ctaFg: "#4a0a17", brand: "rgba(246,223,168,0.8)" }
+      },
+      social2: {
+        background: bgMemphis,
+        name:   { family: FREDOKA, weight: 600, size: 9.5, lh: 1.1, spacing: 0 },
+        studio: { family: FREDOKA, weight: 500, size: 3.8, lh: 1.3, spacing: 0.08 },
+        cta:    { family: FREDOKA, weight: 600, size: 4.4, lh: 1.3, spacing: 0.02 },
+        brand:  { family: FREDOKA, weight: 500, size: 2.8, lh: 1.3, spacing: 0.04 },
+        divider: "wave",
+        panel: { border: "#1b1f4b", borderWidth: 0.7, shadow: false, hard: "#1b1f4b" },
+        colors: { ink: "#1b1f4b", studio: "#1b1f4b", accent: "#ff4d6d", corner: "#1b1f4b", ctaBg: "#ff4d6d", ctaFg: "#ffffff", ctaShadow: "#1b1f4b", brand: "#1b1f4b" }
+      },
+      social1: {
+        background: bgSocial,
+        name:   { family: POP, weight: 700, size: 8.2, lh: 1.15, spacing: -0.005 },
+        studio: { family: POP, weight: 500, size: 3.5, lh: 1.3,  spacing: 0.14 },
+        cta:    { family: POP, weight: 700, size: 4.2, lh: 1.3,  spacing: 0.02 },
+        brand:  { family: POP, weight: 500, size: 2.7, lh: 1.3,  spacing: 0.04 },
+        divider: "dots",
+        panel: { border: null, shadow: true },
+        colors: { ink: "#ffffff", studio: "rgba(255,255,255,0.9)", accent: "#ffd166", corner: "#ffd166", ctaBg: "#ffd166", ctaFg: "#1b1464", brand: "rgba(255,255,255,0.8)", dots: ["#ffd166", "#ef476f", "#06d6a0"] }
+      }
+    };
+
+    // ---------- camera focus corners + divider ----------
+    function drawFocusCorners(ctx, u, W, H, color) {
+      var t = 0.8 * u, arm = 11 * u, o = 5.5 * u + t / 2;
+      ctx.strokeStyle = color; ctx.lineWidth = t; ctx.lineCap = "butt"; ctx.lineJoin = "miter";
+      [[o, o, 1, 1], [W - o, o, -1, 1], [o, H - o, 1, -1], [W - o, H - o, -1, -1]].forEach(function (c) {
+        ctx.beginPath();
+        ctx.moveTo(c[0] + c[2] * arm, c[1]);
+        ctx.lineTo(c[0], c[1]);
+        ctx.lineTo(c[0], c[1] + c[3] * arm);
+        ctx.stroke();
+      });
+    }
+
+    function drawDivider(ctx, u, cx, y, kind, colors) { // block is 2u high, y = its top
+      var cy = y + 1 * u;
+      ctx.fillStyle = colors.accent; ctx.strokeStyle = colors.accent;
+      if (kind === "diamond") {
+        ctx.lineWidth = 0.3 * u;
+        ctx.beginPath();
+        ctx.moveTo(cx - 12 * u, cy); ctx.lineTo(cx - 3 * u, cy);
+        ctx.moveTo(cx + 3 * u, cy); ctx.lineTo(cx + 12 * u, cy);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - 1.4 * u); ctx.lineTo(cx + 1.4 * u, cy); ctx.lineTo(cx, cy + 1.4 * u); ctx.lineTo(cx - 1.4 * u, cy);
+        ctx.closePath(); ctx.fill();
+      } else if (kind === "wave") {
+        ctx.lineWidth = 0.55 * u; ctx.lineCap = "round";
+        ctx.beginPath();
+        for (var i = 0; i <= 40; i++) {
+          var t = i / 40, wx = cx - 8 * u + 16 * u * t, wy = cy + Math.sin(t * Math.PI * 4) * 0.8 * u;
+          if (i) ctx.lineTo(wx, wy); else ctx.moveTo(wx, wy);
+        }
+        ctx.stroke();
+      } else if (kind === "dots") {
+        (colors.dots || [colors.accent]).forEach(function (c, i, all) {
+          ctx.fillStyle = c;
+          ctx.beginPath(); ctx.arc(cx + (i - (all.length - 1) / 2) * 3.4 * u, cy, 0.95 * u, 0, Math.PI * 2); ctx.fill();
+        });
+      } else {
+        ctx.fillRect(cx - 6 * u, cy - 0.175 * u, 12 * u, 0.35 * u);
+      }
+    }
+
+    // ---------- text ----------
+    function setFont(ctx, o) {
+      ctx.font = (o.style ? o.style + " " : "") + o.weight + " " + o.size + "px " + o.family;
+      if ("letterSpacing" in ctx) ctx.letterSpacing = (o.spacing * o.size) + "px";
+    }
+
+    function wrap(ctx, text, maxW, balance) {
+      var words = text.split(/\s+/).filter(Boolean);
+      function greedy(limit) {
+        var lines = [], line = "";
+        words.forEach(function (w) {
+          var test = line ? line + " " + w : w;
+          if (line && ctx.measureText(test).width > limit) { lines.push(line); line = w; }
+          else { line = test; }
+        });
+        if (line) lines.push(line);
+        return lines;
+      }
+      var lines = greedy(maxW);
+      if (balance && lines.length > 1) { // narrowest width that keeps the same line count
+        var lo = 0, hi = maxW;
+        for (var i = 0; i < 14; i++) {
+          var mid = (lo + hi) / 2;
+          if (greedy(mid).length <= lines.length) hi = mid; else lo = mid;
+        }
+        lines = greedy(hi);
+      }
+      return lines;
+    }
+
+    function textBlock(ctx, text, o) {
+      setFont(ctx, o);
+      var lines = wrap(ctx, text, o.maxW, o.balance);
+      var widest = 0;
+      lines.forEach(function (l) { widest = Math.max(widest, ctx.measureText(l).width); });
+      if (widest > o.maxW) { // a single very long word: shrink to fit
+        o.size *= o.maxW / widest;
+        setFont(ctx, o);
+        lines = wrap(ctx, text, o.maxW, o.balance);
+        widest = 0;
+        lines.forEach(function (l) { widest = Math.max(widest, ctx.measureText(l).width); });
+      }
+      return { o: o, lines: lines, widest: widest, lh: o.size * o.lh, height: lines.length * o.size * o.lh };
+    }
+
+    // x is the centre (align "center") or the right edge (align "right")
+    function drawBlock(ctx, b, x, y, align) {
+      setFont(ctx, b.o);
+      ctx.fillStyle = b.o.color;
+      ctx.textAlign = align || "center";
+      ctx.textBaseline = "middle";
+      b.lines.forEach(function (line, i) { ctx.fillText(line, x, y + b.lh * (i + 0.5)); });
+    }
+
+    // ---------- assets (QR, logo, fonts) ----------
+    function loadImageEl(url) {
+      return new Promise(function (resolve, reject) {
+        var img = new Image();
+        img.onload = function () { resolve(img); };
+        img.onerror = reject;
+        img.src = url;
+      });
+    }
+
+    // Preferred: fetch -> bitmap (canvas stays exportable; needs same-origin or CORS on the media host).
+    // Fallback: plain <img> (still fine for preview and printing, but the PNG download is blocked).
+    async function loadAsset(url, code) {
+      try {
+        var resp = await fetch(url, { mode: "cors", cache: "reload" });
+        if (!resp.ok) throw new Error("bad response");
+        return { src: await createImageBitmap(await resp.blob()), tainted: false };
+      } catch (e) {
+        try { return { src: await loadImageEl(url), tainted: true }; }
+        catch (e2) { throw coded(code); }
+      }
+    }
+
+    var qrAsset = null, logoAsset = null, logoAssetUrl = "", pickedLogoUrl = "";
+    function activeLogo() { return pickedLogoUrl || logoUrl; }
+    async function getQr() { if (!qrAsset) qrAsset = await loadAsset(qrUrl, "qr"); return qrAsset; }
+    async function getLogo() {
+      var url = activeLogo();
+      if (!url) return null;
+      if (logoAssetUrl !== url) { logoAsset = await loadAsset(url, "logo"); logoAssetUrl = url; }
+      return logoAsset;
+    }
+    function dims(src) { return { w: src.naturalWidth || src.width, h: src.naturalHeight || src.height }; }
+
+    var fontsReady = null;
+    function loadFonts() {
+      if (!fontsReady) {
+        fontsReady = (document.fonts && document.fonts.load)
+          ? Promise.all([
+              '600 40px "Cormorant Garamond"', '400 40px "Hurricane"',
+              '400 40px "Josefin Sans"', '600 40px "Josefin Sans"',
+              '500 40px "Poppins"', '700 40px "Poppins"',
+              '500 40px "Fredoka"', '600 40px "Fredoka"'
+            ].map(function (f) { return document.fonts.load(f); })).catch(function () { /* system fonts in the stacks */ })
+          : Promise.resolve();
+      }
+      return fontsReady;
+    }
+
+    function isTainted() {
+      return !!((qrAsset && qrAsset.tainted) || (headSel.value === "logo" && logoAsset && logoAsset.tainted));
+    }
+
+    // ---------- the card ----------
+    async function drawCard(canvas, W, H) {
+      var theme = THEMES[themeSel.value] || THEMES.plain;
+      var C = theme.colors;
+      var mode = headSel.value;
+      await loadFonts();
+      var qrA = await getQr();
+      var logoA = mode === "logo" ? await getLogo() : null;
+
+      canvas.width = W; canvas.height = H;
+      var ctx = canvas.getContext("2d");
+      if (!ctx) throw coded("size");
+
+      var u = W / 100;
+      var cx = W / 2;
+      var maxW = W - 2 * 14.35 * u;
+
+      theme.background(ctx, W, H, u);
+      drawFocusCorners(ctx, u, W, H, C.corner);
+
+      function spec(f, color, extra) {
+        var o = { style: f.style, weight: f.weight, family: f.family, size: f.size * u, lh: f.lh, spacing: f.spacing, color: color, maxW: maxW };
+        for (var k in extra) o[k] = extra[k];
+        return o;
+      }
+
+      // text blocks
+      var padX = 5 * u, padY = 2.2 * u; // call-to-action pill padding
+      var studioB = (mode === "name" && studioName) ? textBlock(ctx, studioName, spec(theme.studio, C.studio)) : null;
+      var ctaB = textBlock(ctx, ctaText, spec(theme.cta, C.ctaFg, { maxW: maxW - 2 * padX }));
+      var brandB = textBlock(ctx, brandText, spec(theme.brand, C.brand));
+      var pillW = ctaB.widest + 2 * padX, pillH = ctaB.height + 2 * padY;
+
+      // header: studio name or logo, divider, event name
+      var logoDraw = null; // logo scaled to fit inside the max box, keeping its shape (no empty space added around it)
+      if (logoA) {
+        var ld = dims(logoA.src);
+        var k = Math.min((LOGO_W * u) / ld.w, (LOGO_H * u) / ld.h);
+        logoDraw = { w: ld.w * k, h: ld.h * k };
+      }
+      var topH = studioB ? studioB.height : (logoDraw ? logoDraw.h : 0);
+      var headTop = topH ? topH + 3 * u + 2 * u + 3 * u : 0;
+
+      // vertical budget: the QR takes whatever room is left (up to 60u).
+      // A very long event name is shrunk (down to 55%) before the QR drops below 40u.
+      var top = 13 * u, bottom = H - 16 * u; // bottom keeps clear of the credit line
+      var HEAD_QR = 4 * u, QR_CTA = 3.5 * u, PANEL_PAD = 2.5 * u;
+      var isCaps = eventName === eventName.toUpperCase() && eventName !== eventName.toLowerCase(); // has letters, all uppercase
+      var nameText = (theme.name.script && isCaps) ? toTitleCase(eventName) : eventName;
+      var nameScale = 1, nameB, headH, room;
+      for (;;) {
+        nameB = textBlock(ctx, nameText, spec(theme.name, C.ink, { balance: true, size: theme.name.size * u * nameScale, spacing: theme.name.spacing + (isCaps && !theme.name.script ? 0.04 : 0) }));
+        headH = headTop + nameB.height;
+        room = bottom - top - headH - HEAD_QR - QR_CTA - pillH - 2 * PANEL_PAD;
+        if (room >= 40 * u || nameScale <= 0.55) break;
+        nameScale -= 0.05;
+      }
+      var qrTarget = Math.max(28 * u, Math.min(60 * u, room));
+      var qrDim = dims(qrA.src);
+      // snap to a whole number of pixels per QR module (the stored PNG uses 10px modules) so the modules stay crisp;
+      // otherwise (different module size) just use the exact target size
+      var cells = qrDim.w / 10;
+      var qrSize = Number.isInteger(cells) ? cells * Math.max(1, Math.round(qrTarget / cells)) : Math.round(qrTarget);
+      var panelSize = qrSize + 2 * PANEL_PAD;
+
+      var groupH = headH + HEAD_QR + panelSize + QR_CTA + pillH;
+      var y = top + (bottom - top - groupH) / 2;
+
+      // header
+      if (topH) {
+        if (studioB) {
+          drawBlock(ctx, studioB, cx, y);
+        } else {
+          ctx.imageSmoothingQuality = "high";
+          ctx.drawImage(logoA.src, cx - logoDraw.w / 2, y, logoDraw.w, logoDraw.h);
+        }
+        y += topH + 3 * u;
+        drawDivider(ctx, u, cx, y, theme.divider, C);
+        y += 2 * u + 3 * u;
+      }
+      drawBlock(ctx, nameB, cx, y);
+      y += nameB.height + HEAD_QR;
+
+      // QR on a white panel
+      var px = cx - panelSize / 2;
+      if (theme.panel.hard) { // flat offset shadow (pop-art look)
+        roundRectPath(ctx, px + 1.3 * u, y + 1.3 * u, panelSize, panelSize, 3 * u);
+        ctx.fillStyle = theme.panel.hard; ctx.fill();
+      }
+      ctx.save();
+      if (theme.panel.shadow) {
+        ctx.shadowColor = "rgba(0,0,0,0.28)"; ctx.shadowBlur = 3 * u; ctx.shadowOffsetY = 1.2 * u;
+      }
+      roundRectPath(ctx, px, y, panelSize, panelSize, 3 * u);
+      ctx.fillStyle = "#ffffff"; ctx.fill();
+      ctx.restore();
+      if (theme.panel.border) {
+        roundRectPath(ctx, px, y, panelSize, panelSize, 3 * u);
+        ctx.strokeStyle = theme.panel.border; ctx.lineWidth = (theme.panel.borderWidth || 0.4) * u; ctx.stroke();
+      }
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(qrA.src, Math.round(px + PANEL_PAD), Math.round(y + PANEL_PAD), qrSize, qrSize);
+      ctx.imageSmoothingEnabled = true;
+      y += panelSize + QR_CTA;
+
+      // call-to-action pill
+      if (C.ctaShadow) {
+        roundRectPath(ctx, cx - pillW / 2 + 1 * u, y + 1 * u, pillW, pillH, pillH / 2);
+        ctx.fillStyle = C.ctaShadow; ctx.fill();
+      }
+      roundRectPath(ctx, cx - pillW / 2, y, pillW, pillH, pillH / 2);
+      ctx.fillStyle = C.ctaBg; ctx.fill();
+      drawBlock(ctx, ctaB, cx, y + padY);
+
+      // bottom-right credit
+      drawBlock(ctx, brandB, W - 12 * u, H - 8.88 * u - brandB.height, "right");
+    }
+
+    /* ================= Preview ================= */
+    var renderId = 0;
+    function describe(err) {
+      var code = err && err.code;
+      if (code === "size") return "This device couldn't create an image that large. Try A4, or use a desktop browser for A3 and A2.";
+      if (code === "qr") return "Couldn't load the QR image.";
+      if (code === "logo") return "Couldn't load the logo image.";
+      if (code === "cors") return "The PNG download needs the QR/logo images to be readable by this page. Allow GET requests from this site in the CORS settings of the media host (e.g. S3). Printing still works.";
+      return "Something went wrong creating the card. Please try again.";
+    }
+
+    async function updatePreview() {
+      var id = ++renderId;
+      try {
+        var c = document.createElement("canvas");
+        await drawCard(c, 1000, 1414);
+        if (id !== renderId) return; // a newer render is on its way
+        preview.width = c.width; preview.height = c.height;
+        preview.getContext("2d").drawImage(c, 0, 0);
+      } catch (err) {
+        if (id === renderId) setStatus(describe(err));
+      }
+    }
+
+    /* ================= Header: studio name or logo ================= */
+    var NO_LOGO = "No saved logo for this event. Click Upload logo to use one on this card.";
+
+    function applyHeader() {
+      var mode = headSel.value;
+      logoBtn.hidden = mode !== "logo";
+      if (mode === "logo" && !activeLogo()) setStatus(NO_LOGO);
+      else if (statusEl.textContent === NO_LOGO) setStatus("");
+      updatePreview();
+    }
+
+    themeSel.addEventListener("change", updatePreview);
+    headSel.addEventListener("change", applyHeader);
+    logoBtn.addEventListener("click", function () { logoFile.click(); });
+    logoFile.addEventListener("change", function () { // used for this card only, nothing is uploaded or saved
+      var file = logoFile.files && logoFile.files[0];
+      if (!file) return;
+      if (pickedLogoUrl) URL.revokeObjectURL(pickedLogoUrl);
+      pickedLogoUrl = URL.createObjectURL(file);
+      applyHeader();
+    });
+
+    /* ================= Print ================= */
+    var PRINT_SIZES = { A6: [105, 148], A5: [148, 210], A4: [210, 297] };     // mm
+    var PRINT_PX = { A6: [1240, 1748], A5: [1748, 2480], A4: [2480, 3508] };  // 300 dpi
+    var printRoot = null, pageStyle = null;
+
+    function cleanup() {
+      if (printRoot) { printRoot.remove(); printRoot = null; }
+      if (pageStyle) { pageStyle.remove(); pageStyle = null; }
+      document.body.classList.remove("epc-printing");
+    }
+
+    printBtn.addEventListener("click", async function () {
+      cleanup();
+      var key = printSel.value in PRINT_SIZES ? printSel.value : "A5";
+      var mm = PRINT_SIZES[key], px = PRINT_PX[key];
+      printBtn.disabled = true;
+      setStatus("Preparing print…");
+      try {
+        var canvas = document.createElement("canvas");
+        await drawCard(canvas, px[0], px[1]);
+        canvas.style.cssText = "display:block;width:" + mm[0] + "mm;height:" + mm[1] + "mm";
+
+        printRoot = document.createElement("div");
+        printRoot.className = "epc-print-root";
+        printRoot.style.cssText = "width:" + mm[0] + "mm;height:" + (mm[1] - 1) + "mm;overflow:hidden"; // 1mm slack avoids a spill-over blank page
+        printRoot.appendChild(canvas);
+
+        pageStyle = document.createElement("style");
+        pageStyle.textContent = "@page { size: " + key + " portrait; margin: 0; }";
+
+        document.head.appendChild(pageStyle);
+        document.body.appendChild(printRoot);
+        document.body.classList.add("epc-printing");
+        setStatus("");
+
+        window.addEventListener("afterprint", cleanup, { once: true });
+        window.print();
+      } catch (err) {
+        setStatus(describe(err));
+      } finally {
+        printBtn.disabled = false;
+      }
+    });
+
+    /* ================= PNG download ================= */
+    var PNG_SIZES = { A4: [2480, 3508], A3: [3508, 4961], A2: [4961, 7016] }; // px @ 300 dpi
+
+    function fileName(sizeKey) {
+      var slug = eventName.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "") || "event";
+      return slug + "-qr-card-" + themeSel.value + "-" + sizeKey.toLowerCase() + ".png";
+    }
+
+    pngBtn.addEventListener("click", async function () {
+      var key = pngSel.value in PNG_SIZES ? pngSel.value : "A4";
+      var size = PNG_SIZES[key];
+      pngBtn.disabled = true;
+      setStatus("Preparing PNG…");
+      try {
+        var canvas = document.createElement("canvas");
+        await drawCard(canvas, size[0], size[1]);
+        if (isTainted()) throw coded("cors");
+        var blob = await new Promise(function (resolve) { canvas.toBlob(resolve, "image/png"); });
+        if (!blob) throw coded("size");
+
+        var a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = fileName(key);
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(function () { URL.revokeObjectURL(a.href); }, 10000);
+        setStatus("");
+      } catch (err) {
+        setStatus(describe(err));
+      } finally {
+        pngBtn.disabled = false;
+      }
+    });
+
+    applyHeader(); // first render
+  })();
+</script>
+{% endif %}

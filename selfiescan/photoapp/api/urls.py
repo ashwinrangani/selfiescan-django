@@ -10,4 +10,6 @@ urlpatterns = [
     path("events/<uuid:event_id>/photos/<int:photo_id>/", views.EventPhotoDetailAPIView.as_view(), name="api_event_photo_detail"),
     path("events/<uuid:event_id>/subevents/", views.EventSubEventsAPIView.as_view(), name="event-subevents"),
     path("events/<uuid:event_id>/subevents/<int:subevent_id>/",views.EventSubEventDetailAPIView.as_view(),name="event-subevent-detail"),
+    path("auth/me/profile-image/",views.ProfileImageUploadAPIView.as_view(),name="api_profile_image_upload"),
+    path("events/<uuid:event_id>/cover/",views.EventCoverImageAPIView.as_view(),name="api_event_cover"),
 ]

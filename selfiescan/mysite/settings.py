@@ -166,17 +166,16 @@ CORS_ALLOWED_ORIGIN_REGEXES = [
 
 SOCIALACCOUNT_PROVIDERS = {
     'google': {
-        # For each OAuth based provider, either add a ``SocialApp``
-        # (``socialaccount`` app) containing the required client
-        # credentials, or list them here:
         'APP': {
             'client_id': env('GOOGLE_CLIENT_ID'),
             'secret': env('GOOGLE_CLIENT_SECRET'),
             'key': ''
-        }
+        },
+        'EMAIL_AUTHENTICATION': True,
     },
-        
 }
+
+SOCIALACCOUNT_EMAIL_AUTHENTICATION_AUTO_CONNECT = True
 
 RAZORPAY_KEY_ID = "rzp_test_in0Ik9ppHr9Jvx"
 RAZORPAY_KEY_SECRET = "M2s6PMy86xWLgyGR4sHUJ1Ip"
@@ -315,11 +314,12 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 AWS_ACCESS_KEY_ID = env("AWS_ACCESS_KEY_ID")
 AWS_SECRET_ACCESS_KEY = env("AWS_SECRET_ACCESS_KEY")
 AWS_STORAGE_BUCKET_NAME = 'photoflow-storage'
-AWS_S3_SIGNATURE_NAME = 's3v4',
+AWS_S3_SIGNATURE_NAME = 's3v4'
 AWS_S3_REGION_NAME = 'ap-south-1'
 AWS_S3_FILE_OVERWRITE = False
 AWS_DEFAULT_ACL =  None
-AWS_S3_VERITY = True
+AWS_S3_VERIFY = True
+
 
 
 STORAGES = {

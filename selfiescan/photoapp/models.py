@@ -1,4 +1,3 @@
-from re import I
 from django.db import models,transaction
 from django.contrib.auth.models import User
 import uuid,secrets
@@ -7,10 +6,16 @@ from io import BytesIO
 from django.core.files.base import ContentFile
 from django.db.models.signals import post_save
 from django.dispatch import receiver
-from sympy import true
+
 from .tasks import process_photo
+from storages.backends.s3 import S3Storage
 
+class EventCoverStorage(S3Storage):
+    querystring_auth = False
 
+    object_parameters = {
+        "CacheControl": "public, max-age=86400",
+    }
 
 class Profile(models.Model):
     user = models.OneToOneField(User, on_delete=models.CASCADE)
@@ -46,6 +51,8 @@ class Event(models.Model):
     name = models.CharField(max_length=255)
     date = models.DateField(null=True, blank=True)
     location = models.CharField(max_length=255, blank=True, null=True)
+    cover_image = models.ImageField(upload_to='event_covers/',null=True,blank=True, storage=EventCoverStorage())
+    mobile_cover_image = models.ImageField(upload_to="event_covers/", null=True,blank=True,storage=EventCoverStorage())
     event_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     qr_code = models.ImageField(upload_to='qrcodes/', blank=True)
     branding_enabled = models.BooleanField(default=False)
@@ -61,6 +68,8 @@ class Event(models.Model):
     branding_position = models.CharField(max_length=20, choices=POSITION_CHOICES, default="bottom_right")
     branding_font = models.CharField(max_length=20, choices=FONT_CHOICES, default="modern")
     branding_opacity = models.PositiveSmallIntegerField(default=78)
+    branding_logo_scale = models.PositiveSmallIntegerField(default=100)
+    branding_text_scale = models.PositiveSmallIntegerField(default=100)
     
     def save(self, *args, **kwargs):
         if not self.public_token:
